@@ -142,6 +142,10 @@ export function useKitch() {
   // The server's own startup steps, for the warm-up screen. `answered` turns
   // true on the first reply; `ready` once the server reports every step done.
   const [serverStartup, setServerStartup] = useState({ answered: false, stage: "starting", instamart: true, ready: false });
+  // The splash stays up until the first meal plan and household state arrive.
+  // "loaded" ticks its last step; "open" lets the app render.
+  const [firstLoad, setFirstLoad] = useState({ loaded: false, open: false });
+  const appStartedAt = useRef(Date.now());
   const [connectingProviderId, setConnectingProviderId] = useState("");
   const [timeGreeting, setTimeGreeting] = useState("Welcome");
   const googleButtonRef = useRef(null);
@@ -998,6 +1002,15 @@ export function useKitch() {
           console.error("Failed to sync live state with Kitch storage", e);
         });
       await Promise.all([mealPlan, liveState]);
+      if (ignore) return;
+      // Failed loads are logged above and still open the app, which shows its
+      // own retry and empty states. After a visible warm-up, hold a moment so
+      // the last step is seen to tick.
+      const stepsWereVisible = Date.now() - appStartedAt.current >= 3000;
+      setFirstLoad(current => (current.loaded ? current : { loaded: true, open: !stepsWereVisible }));
+      if (stepsWereVisible) {
+        window.setTimeout(() => setFirstLoad({ loaded: true, open: true }), 450);
+      }
     }
 
     loadState();
@@ -2804,6 +2817,7 @@ export function useKitch() {
     startupState,
     startSession,
     serverStartup,
+    firstLoad,
     connectingProviderId,
     notices,
     dismissNotice,

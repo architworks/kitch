@@ -161,8 +161,11 @@ export default function KitchApp() {
   if (authState.required && !authState.authenticated) return <SignInScreen k={k} />;
   if (authState.consentRequired) return <ConsentScreen k={k} />;
   if (authState.setupRequired) return <HouseholdSetupScreen k={k} />;
-  if (householdBootstrap === null) return <SplashScreen server={k.serverStartup} />;
+  if (householdBootstrap === null) return <SplashScreen startup={k.startupState} server={k.serverStartup} />;
   if (!householdBootstrap.initialized) return <OnboardingScreen k={k} />;
+  // Keep the splash until the first meal plan and household state are in, so
+  // the home screen never renders empty and then fills.
+  if (!k.firstLoad.open) return <SplashScreen startup={k.startupState} server={k.serverStartup} dataLoaded={k.firstLoad.loaded} />;
 
   const view = {
     planner: <HouseholdView k={k} ask={ask} go={go} />,

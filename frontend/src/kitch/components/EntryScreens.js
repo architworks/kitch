@@ -15,7 +15,7 @@ function Mark({ size = 40 }) {
 // a minute to wake. Every step ticks only when it really finishes (the server
 // reports its own steps; the last one is the household's data arriving), the
 // timer is real elapsed time, and nothing pretends to be progress it isn't.
-function warmupSteps(server) {
+function warmupSteps(server, dataLoaded) {
   const answered = Boolean(server?.answered);
   const stage = server?.stage || "starting";
   const steps = [
@@ -28,13 +28,14 @@ function warmupSteps(server) {
       { key: "shelf", label: "Stocking the Instamart shelf", detail: "Getting the grocery-ordering tools ready", done: answered && stage === "ready" }
     );
   }
-  // The last step ends when the household data arrives and this screen closes.
-  steps.push({ key: "notebook", label: "Grabbing my pen and notebook", detail: "Reading your plans, pantry and lists", done: false });
+  // The last step ticks when the household's meal plan and state arrive; the
+  // screen closes a moment later.
+  steps.push({ key: "notebook", label: "Grabbing my pen and notebook", detail: "Reading your plans, pantry and lists", done: Boolean(dataLoaded) });
   const current = steps.find(step => !step.done) || steps[steps.length - 1];
   return { steps, current };
 }
 
-export function SplashScreen({ startup, onRetry, server }) {
+export function SplashScreen({ startup, onRetry, server, dataLoaded = false }) {
   const [elapsed, setElapsed] = useState(0);
   const failed = Boolean(startup?.failed);
 
@@ -46,7 +47,7 @@ export function SplashScreen({ startup, onRetry, server }) {
   }, [failed, startup?.attempts]);
 
   const waking = elapsed >= 3 || startup?.retrying;
-  const { steps, current } = warmupSteps(server);
+  const { steps, current } = warmupSteps(server, dataLoaded);
   const title = failed ? "Kitch couldn’t wake up" : waking ? "Warming up the kitchen" : "Opening your kitchen";
   const body = failed
     ? "The kitchen server didn’t answer. Your plans, pantry and lists are safe; nothing changed."
