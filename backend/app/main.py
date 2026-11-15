@@ -2084,13 +2084,6 @@ async def provider_oauth_callback_endpoint(
         )
     await adapter.oauth.complete(code, state)
     destination = _provider_callback_destination(provider_id)
-    # Diagnostic (no secrets): where the browser is sent and which host the
-    # request arrived on, to trace a redirect that ended on *.vercel.app.
-    print(
-        "Provider callback redirect: "
-        f"to={destination.split('?')[0]} host={request.headers.get('host')} "
-        f"forwarded_host={request.headers.get('x-forwarded-host')}"
-    )
     return RedirectResponse(destination)
 
 
