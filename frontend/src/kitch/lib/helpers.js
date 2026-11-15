@@ -612,6 +612,24 @@ export const renderInlineMarkdown = (text, keyPrefix) => {
   });
 };
 
+// GitHub-style table helpers: a row is "| a | b |", the divider is "| :-- | --: |".
+const splitTableRow = (line) => {
+  let row = String(line).trim();
+  if (row.startsWith("|")) row = row.slice(1);
+  if (row.endsWith("|") && !row.endsWith("\\|")) row = row.slice(0, -1);
+  return row.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+};
+const isTableDivider = (line) => {
+  const text = String(line || "").trim();
+  if (!text.includes("-") || !text.includes("|")) return false;
+  return splitTableRow(text).every((cell) => /^:?-{1,}:?$/.test(cell));
+};
+const tableAlignment = (cell) => {
+  if (cell.startsWith(":") && cell.endsWith(":")) return "center";
+  if (cell.endsWith(":")) return "right";
+  return undefined;
+};
+
 export const renderMarkdownContent = (text) => {
   const lines = String(text || "").replace(/\r\n/g, "\n").split("\n");
   const blocks = [];
@@ -694,6 +712,46 @@ export const renderMarkdownContent = (text) => {
             <li key={`ol-${index}-${itemIndex}`}>{renderInlineMarkdown(item, `ol-${index}-${itemIndex}`)}</li>
           ))}
         </ol>
+      );
+      index = cursor;
+      continue;
+    }
+
+    if (line.includes("|") && isTableDivider(lines[index + 1])) {
+      const header = splitTableRow(line);
+      const aligns = splitTableRow(lines[index + 1]).map(tableAlignment);
+      const rows = [];
+      let cursor = index + 2;
+      while (cursor < lines.length && lines[cursor].trim() && lines[cursor].includes("|")) {
+        rows.push(splitTableRow(lines[cursor]));
+        cursor += 1;
+      }
+      const tableKey = `table-${index}`;
+      blocks.push(
+        <div className="prose-table" key={tableKey}>
+          <table>
+            <thead>
+              <tr>
+                {header.map((cell, cellIndex) => (
+                  <th key={`${tableKey}-h-${cellIndex}`} style={{ textAlign: aligns[cellIndex] }}>
+                    {renderInlineMarkdown(cell, `${tableKey}-h-${cellIndex}`)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, rowIndex) => (
+                <tr key={`${tableKey}-r-${rowIndex}`}>
+                  {header.map((_, cellIndex) => (
+                    <td key={`${tableKey}-r-${rowIndex}-${cellIndex}`} style={{ textAlign: aligns[cellIndex] }}>
+                      {renderInlineMarkdown(row[cellIndex] ?? "", `${tableKey}-r-${rowIndex}-${cellIndex}`)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       );
       index = cursor;
       continue;
