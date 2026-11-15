@@ -71,6 +71,84 @@ function ChangeReceipt({ action, k, go }) {
   );
 }
 
+// Live agent steps (design system: ChatSteps). Every line is a real tool call
+// reported by the server as it starts and ends; nothing here is timed.
+const MAX_VISIBLE_STEPS = 4;
+const SLOW_STEP_MS = 8000;
+
+const formatDuration = (ms) => {
+  const seconds = Math.max(1, Math.round((Number(ms) || 0) / 1000));
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+};
+
+function StepList({ steps, now }) {
+  return (
+    <ol className="agent-steps">
+      {steps.map(step => {
+        if (step.state === "earlier") {
+          return <li key={step.id} className="earlier"><span className="mk" /><span>{step.count} earlier steps</span></li>;
+        }
+        if (step.state === "now") {
+          const elapsed = now && !step.thinking ? now - step.startedAt : 0;
+          return (
+            <li key={step.id} className="now" aria-hidden={step.thinking ? "true" : undefined}>
+              <span className="mk" />
+              <span>
+                <span className="shine">{step.label}…</span>
+                {elapsed > SLOW_STEP_MS && <em aria-hidden="true"> {formatDuration(elapsed)}</em>}
+              </span>
+            </li>
+          );
+        }
+        return <li key={step.id} className={step.state}><span className="mk" /><span>{step.label}</span></li>;
+      })}
+    </ol>
+  );
+}
+
+// While a turn runs: three dots until the first real step, then the step list.
+function ChatWorking({ live }) {
+  const steps = live?.steps || [];
+  const running = steps.some(step => step.state === "now");
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (!running) return undefined;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [running]);
+
+  if (steps.length === 0) {
+    return <div className="bubble typing" aria-label="Kitch is working"><i /><i /><i /></div>;
+  }
+  // Between steps the model is working out what to do next.
+  const lines = running ? steps : [...steps, { id: "thinking", label: "Thinking it over", state: "now", thinking: true }];
+  const visible = lines.length > MAX_VISIBLE_STEPS
+    ? [{ id: "earlier", state: "earlier", count: lines.length - (MAX_VISIBLE_STEPS - 1) }, ...lines.slice(-(MAX_VISIBLE_STEPS - 1))]
+    : lines;
+  return (
+    <div className="bubble work" aria-busy="true" aria-label="Kitch is working">
+      <StepList steps={visible} now={now} />
+    </div>
+  );
+}
+
+// After the reply: a quiet chip that opens the steps the turn took.
+function StepsFold({ steps, elapsedMs }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="steps-fold">
+      <button type="button" className="fold" aria-expanded={open} onClick={() => setOpen(value => !value)}>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" aria-hidden="true"><path d="m9 6 6 6-6 6" /></svg>
+        {steps.length} {steps.length === 1 ? "step" : "steps"} · {formatDuration(elapsedMs)}
+      </button>
+      <div className="steps-panel" data-open={open ? "true" : "false"} inert={!open}>
+        <div><StepList steps={steps} /></div>
+      </div>
+    </div>
+  );
+}
+
 export function Composer({ k, inputRef, floating = false }) {
   const [focused, setFocused] = useState(false);
   const onCamera = useCameraDevice();
@@ -160,7 +238,7 @@ export function ChatDrawer({ k, go, inputRef }) {
       if (el) el.scrollTop = el.scrollHeight;
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [open, k.chatHistory.length, k.isChatTyping]);
+  }, [open, k.chatHistory.length, k.isChatTyping, k.liveChatSteps?.steps.length]);
 
   useEffect(() => {
     if (!open) return undefined;
@@ -212,15 +290,20 @@ export function ChatDrawer({ k, go, inputRef }) {
           )}
           {k.visibleChatMessages.map((message, index) => (
             <div key={`${k.visibleChatStartIndex + index}-${message.sender}-${message.time}`} className={`msg ${message.sender}`}>
-              <div className="bubble prose">{renderMarkdownContent(message.text)}</div>
+              <div className="bubble prose">
+                {message.sender === "agent" && message.steps?.length > 0 && (
+                  <StepsFold steps={message.steps} elapsedMs={message.stepsElapsedMs} />
+                )}
+                {renderMarkdownContent(message.text)}
+              </div>
               {message.sender === "agent" && message.action && <ChangeReceipt action={message.action} k={k} go={go} />}
               {message.sender === "agent" && <ReplyAttribution sources={message.providerSources} k={k} />}
               <time>{message.time}</time>
             </div>
           ))}
-          {k.isChatTyping && (
+          {k.isChatTyping && k.liveChatSteps && (
             <div className="msg agent">
-              <div className="bubble typing" aria-label="Kitch is working"><i /><i /><i /></div>
+              <ChatWorking live={k.liveChatSteps} />
             </div>
           )}
         </div>

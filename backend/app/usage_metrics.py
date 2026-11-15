@@ -18,8 +18,12 @@ from contextvars import ContextVar, Token
 from dataclasses import dataclass, field
 from typing import Any, Dict
 
-# Agent names mapped to the feature they serve.
+# Agent names mapped to the feature they serve. One chat agent now serves every
+# household feature, so the feature of a chat turn comes from the tools it
+# called (TOOL_FEATURES). The retired specialist names stay so rows recorded
+# before the change still read correctly.
 AGENT_FEATURES = {
+    "kitch": "chat",
     "kitch_coordinator": "chat",
     "chef_planner": "meal_planning",
     "nutrition_tracker": "nutrition",
@@ -27,6 +31,30 @@ AGENT_FEATURES = {
     "recipe_detail_planner": "recipes_and_groceries",
     "vision_scanner": "photo",
     "pantry_reconciliation_mode": "pantry",
+}
+TOOL_FEATURES = {
+    "get_meal_schedule_tool": "meal_planning",
+    "replace_meal_plan_range_tool": "meal_planning",
+    "update_dated_meals_tool": "meal_planning",
+    "remove_future_meals_tool": "meal_planning",
+    "save_recipe_grocery_plan_tool": "recipes_and_groceries",
+    "get_recipe_grocery_plan_tool": "recipes_and_groceries",
+    "list_recipe_grocery_plans_tool": "recipes_and_groceries",
+    "update_recipe_grocery_plan_tool": "recipes_and_groceries",
+    "delete_recipe_grocery_plan_tool": "recipes_and_groceries",
+    "get_grocery_cart_tool": "recipes_and_groceries",
+    "modify_native_grocery_cart_tool": "recipes_and_groceries",
+    "clear_planned_grocery_cart_tool": "recipes_and_groceries",
+    "get_pantry_state_tool": "pantry",
+    "patch_pantry_tool": "pantry",
+    "replace_pantry_tool": "pantry",
+    "reconcile_native_cart_with_pantry_tool": "pantry",
+    "log_macros_tool": "nutrition",
+    "get_macro_diary_tool": "nutrition",
+    "update_nutrition_entry_tool": "nutrition",
+    "delete_nutrition_entry_tool": "nutrition",
+    "clear_nutrition_day_tool": "nutrition",
+    "update_nutrition_targets_tool": "nutrition",
 }
 # Anything that touches a grocery app collapses to one generic feature, so no
 # provider, product, cart or order detail is ever recorded.
@@ -57,6 +85,10 @@ def end_usage(token: Token) -> UsageCollector | None:
     collector = _current.get()
     _current.reset(token)
     return collector
+
+
+def current_usage() -> UsageCollector | None:
+    return _current.get()
 
 
 def mark_outcome(outcome: str) -> None:
@@ -95,9 +127,12 @@ def note_agent_event(event: Any) -> None:
         return  # grocery-app agents: no tool names, only the generic feature
     get_calls = getattr(event, "get_function_calls", None)
     for call in (get_calls() if callable(get_calls) else []) or []:
-        feature = _feature_for(str(getattr(call, "name", "") or ""))
+        name = str(getattr(call, "name", "") or "")
+        feature = _feature_for(name)
         if feature:
             collector.features.add(feature)
+        if feature != GROCERY_APP_FEATURE and name in TOOL_FEATURES:
+            collector.features.add(TOOL_FEATURES[name])
 
 
 def pseudonym(kind: str, value: str) -> str | None:

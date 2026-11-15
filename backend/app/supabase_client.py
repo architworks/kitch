@@ -16,6 +16,7 @@ from typing import Any, Callable, Dict, List
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
+import httpx
 from dotenv import load_dotenv
 from supabase import Client, create_client
 
@@ -222,6 +223,14 @@ def _older_than(value: Any, *, days: int) -> bool:
     except (TypeError, ValueError):
         return True
     return parsed.astimezone(timezone.utc) < datetime.now(timezone.utc) - timedelta(days=days)
+
+
+_DROPPED_CONNECTION_ERRORS = (
+    httpx.RemoteProtocolError,
+    httpx.ReadError,
+    httpx.WriteError,
+    httpx.ConnectError,
+)
 
 
 def _execute(operation: str, table: str, query: Callable[[], Any]) -> Any:
@@ -1794,18 +1803,31 @@ def release_provider_checkout_operation(
     provider: str,
     provider_environment: str,
 ) -> bool:
+    params = {
+        "p_profile_id": get_household_profile_id(),
+        "p_provider": provider,
+        "p_provider_environment": provider_environment,
+        "p_operation_id": operation_id,
+    }
+
+    def release() -> Any:
+        query = lambda: supabase.rpc("release_provider_checkout_operation", params).execute()
+        try:
+            return query()
+        except _DROPPED_CONNECTION_ERRORS as error:
+            # Releasing a lease is idempotent, so a pooled connection the
+            # server already closed is retried once on a fresh one instead of
+            # failing the chat turn or checkout step that just finished.
+            logger.warning(
+                "Retrying release_provider_checkout_operation after %s",
+                type(error).__name__,
+            )
+            return query()
+
     data = _execute(
         "release_provider_checkout_operation",
         "provider_checkout_drafts",
-        lambda: supabase.rpc(
-            "release_provider_checkout_operation",
-            {
-                "p_profile_id": get_household_profile_id(),
-                "p_provider": provider,
-                "p_provider_environment": provider_environment,
-                "p_operation_id": operation_id,
-            },
-        ).execute(),
+        release,
     )
     if isinstance(data, list) and len(data) == 1:
         data = data[0]

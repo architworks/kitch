@@ -907,9 +907,11 @@ class GroceryCheckoutService:
         self._claim(provider_id, environment, operation_id)
         try:
             self._refuse_if_in_flight(provider_id, environment, "converse")
+            existing = get_provider_checkout_draft(provider_id, environment)
             outcome = await self.instamart_agent.converse(
                 adapter=adapter,
                 user_request=user_request,
+                selected_address_id=str((existing or {}).get("selected_address_id") or ""),
             )
         finally:
             release_provider_checkout_operation(operation_id, provider_id, environment)

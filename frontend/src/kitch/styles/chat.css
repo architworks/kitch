@@ -79,6 +79,43 @@
 .typing i:nth-child(3) { animation-delay: 0.3s; }
 @keyframes typing { 0%, 60%, 100% { opacity: 0.25; transform: translateY(0); } 30% { opacity: 1; transform: translateY(-3px); } }
 
+/* Live agent steps (design system: ChatSteps) */
+.bubble.work { padding: 12px 14px 12px 12px; }
+.bubble .agent-steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 7px; }
+.agent-steps li { display: grid; grid-template-columns: 16px 1fr; gap: 9px; align-items: start; font-size: 13.5px; line-height: 1.35; color: var(--ink-2); animation: rise-in 160ms var(--ease-out); }
+.agent-steps .mk { width: 12px; height: 12px; margin-top: 3px; border-radius: 50%; border: 1.5px solid var(--line); }
+.agent-steps .done { color: var(--mute); }
+.agent-steps .done .mk { border: 0; background: var(--sage-2); display: grid; place-items: center; }
+.agent-steps .done .mk::after { content: ""; width: 5px; height: 2.5px; border: 1.8px solid var(--green); border-top: 0; border-right: 0; transform: translateY(-1px) rotate(-45deg); }
+.agent-steps .now { color: var(--ink); font-weight: 600; }
+.agent-steps .now .mk { border: 0; background: var(--turmeric); }
+.agent-steps .snag { color: var(--tomato); }
+.agent-steps .snag .mk { border: 0; background: var(--tomato-soft); box-shadow: inset 0 0 0 1.5px var(--tomato); }
+.agent-steps .earlier { color: var(--mute); font-size: 12.5px; }
+.agent-steps .earlier .mk { border: 0; }
+.agent-steps em { font-style: normal; color: var(--mute); font-weight: 500; font-variant-numeric: tabular-nums; }
+/* Shine on the current step: technique from Magic UI's Animated Shiny Text
+   (MIT, magicui.design), as plain CSS. Translucent text lets a darker glare,
+   clipped to the letters, sweep left to right. */
+.shine { --shiny-width: 90px; color: rgb(31 42 31 / 0.62); background: linear-gradient(90deg, transparent, var(--ink) 50%, transparent) 0 0 / var(--shiny-width) 100% no-repeat; -webkit-background-clip: text; background-clip: text; animation: shiny-text 2.6s infinite; }
+@keyframes shiny-text { 0%, 100% { background-position: calc(-100% - var(--shiny-width)) 0; } 70% { background-position: calc(100% + var(--shiny-width)) 0; } }
+/* After the reply: the folded summary chip and its panel */
+.fold { display: inline-flex; justify-self: start; align-items: center; gap: 6px; padding: 3px 9px 3px 7px; border-radius: 999px; border: 1px solid var(--line); background: var(--card); color: var(--mute); font-size: 12.5px; font-weight: 600; cursor: pointer; }
+.fold:hover { color: var(--ink-2); }
+.fold svg { width: 12px; height: 12px; transition: transform 160ms var(--ease-out); }
+.fold[aria-expanded="true"] svg { transform: rotate(90deg); }
+.steps-panel { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 160ms var(--ease-out); }
+.steps-panel > div { overflow: hidden; min-height: 0; }
+.steps-panel[data-open="true"] { grid-template-rows: 1fr; }
+.steps-fold { display: grid; }
+.bubble .steps-panel .agent-steps { margin: 10px 0 2px; padding: 0 0 10px; border-bottom: 1px dashed var(--line); }
+.steps-panel .agent-steps li { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .agent-steps li { animation: none; }
+  .shine { animation: none; background: none; color: var(--ink); }
+  .fold svg, .steps-panel { transition: none; }
+}
+
 .drawer-empty { margin: auto 0; display: grid; gap: 14px; color: var(--ink-2); font-size: 14.5px; }
 .drawer-prompts { display: grid; gap: 8px; }
 .drawer-prompts button { text-align: left; box-shadow: none; }

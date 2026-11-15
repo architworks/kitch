@@ -193,14 +193,14 @@ The floating chat input is the primary mode of interaction. It supports:
 | REQ-027 | When durable storage is unavailable, preserve confirmed UI state and explain that nothing was saved. | Users must not be misled by optimistic changes or agent prose. |
 | REQ-027A | Explicit standalone grocery chat requests can add, update, or remove `source=manual` native-cart rows without a recipe artifact. | Lets the native cart connect recipe planning with ordinary household shopping intent. |
 | REQ-027B | Explicit provider chat requests and the Groceries UI use the same guarded confirmed-cart workflow. | Keeps chat flexible without duplicating provider logic or weakening checkout controls. |
-| REQ-027C | Provider synchronization belongs to Recipe/Grocery Planner through one provider-neutral tool; the coordinator only routes. | Prevents coordinator tool proliferation while preserving direct conversational workflow. |
+| REQ-027C | Provider synchronization is one provider-neutral chat tool. An item change requested "on Instamart" is applied to the native cart and synchronized in the same step. | Keeps the native cart authoritative so a later sync never undoes a chat change. |
 
 ### Pantry and vision requirements
 
 | ID | Requirement | Why |
 | :--- | :--- | :--- |
 | REQ-030 | Vision Scanner classifies every image as exactly meal, pantry, or ambiguous before mutation. | Upload source does not reveal semantic intent. |
-| REQ-031 | Meal observations route to Nutrition Tracker; pantry observations route to Recipe/Grocery Planner. | Interpretation remains non-mutating while domain owners control state. |
+| REQ-031 | Meal observations are logged to the diary and pantry observations saved to the pantry by the chat agent, from the scanner's structured output. | Interpretation remains non-mutating; persistence goes through the same tools as chat. |
 | REQ-032 | Camera and Gallery accept accompanying text and use the identical classifier. | Acquisition method must not change behavior. |
 | REQ-033 | Ambiguous images persist nothing and retain the browser file for an explicit meal/pantry override. | Uncertainty must not create accidental diary or pantry writes. |
 | REQ-034 | Pantry supports revisioned add/set/adjust/remove and confirmed full replacement, including empty. | Users need transparent, safe inventory maintenance after time passes. |
@@ -209,7 +209,7 @@ The floating chat input is the primary mode of interaction. It supports:
 
 | ID | Requirement | Why |
 | :--- | :--- | :--- |
-| REQ-040 | Keep provider execution behind the backend commerce service while exposing one provider-neutral sync capability to Recipe/Grocery Planner. | Grocery intent can reach a provider agent without exposing payment or checkout. |
+| REQ-040 | Keep provider execution behind the backend commerce service while exposing one provider-neutral sync capability to the chat agent. | Grocery intent can reach a provider agent without exposing payment or checkout. |
 | REQ-041 | Run Swiggy Instamart through a provider contract and provider-keyed API. | Supporting a provider must not introduce provider-specific frontend routes or checkout semantics. |
 | REQ-042 | Before provider sync, show "not synced" rather than fake prices. After sync, prefer the provider's final total; an exact line-item sum is allowed only when no tax, fee, discount, or other adjustment is present. | A simple sum is useful when it is mathematically complete, but must never masquerade as a checkout total when provider adjustments exist. |
 | REQ-043 | Synchronization replaces the complete selected-provider cart after explicit user action. | Replacement avoids ambiguous merges and keeps the native selection authoritative. |

@@ -3,6 +3,7 @@
 import json as _json
 import math
 import re
+from datetime import timedelta
 from typing import List, Dict, Any
 from google.adk.tools import ToolContext
 from app.household_config import DEFAULT_ACTIVE_USER
@@ -57,23 +58,16 @@ def _request_user(user_name: str = "", tool_context: ToolContext = None) -> str:
       scoped_user = str(state.get("user:profile_name", "") or "").strip()
   return canonical_user_name(scoped_user or user_name or DEFAULT_ACTIVE_USER)
 
-# --- Section 1: Standard Meal Planning & Supabase Helpers ---
+def _acting_user(user_name: str = "", tool_context: ToolContext = None) -> str:
+  """Who a confirmation is recorded for: the signed-in member when the tool
+  runs inside a chat turn, otherwise the name the caller supplied."""
+  state = getattr(tool_context, "state", None) if tool_context is not None else None
+  scoped_user = str(state.get("user:profile_name", "") or "").strip() if state is not None else ""
+  if scoped_user:
+    return canonical_user_name(scoped_user)
+  return str(user_name or "").strip() or DEFAULT_ACTIVE_USER
 
-def get_current_datetime() -> str:
-  """
-  Returns the current date, time, and day of the week.
-  Use this to answer questions like "what day is today", "what's for dinner tonight", etc.
-  """
-  context = calendar_context(get_household_timezone())
-  now = context["now"]
-  return (
-    now.strftime("Today is %A, %B %d, %Y (%Y-%m-%d). The current time is %I:%M %p. ")
-    + f"Household timezone: {context['timezone']}. "
-    + f"Tomorrow is {context['tomorrow'].strftime('%A, %B %d, %Y (%Y-%m-%d)')}. "
-    + f"The current week ends {context['current_week_end'].strftime('%A, %B %d, %Y (%Y-%m-%d)')}. "
-    + f"The next calendar week runs from {context['next_week_start'].strftime('%A, %B %d, %Y (%Y-%m-%d)')} "
-    + f"through {context['next_week_end'].strftime('%A, %B %d, %Y (%Y-%m-%d)')}."
-  )
+# --- Section 1: Standard Meal Planning & Supabase Helpers ---
 
 def get_meal_schedule_dict(
   start_date: str,
@@ -96,25 +90,35 @@ def get_meal_schedule_dict(
 def get_meal_schedule_tool(
   start_date: str,
   end_date: str,
-  user_name: str = "",
 ) -> Dict[str, Dict[str, str]]:
   """
-  Fetch planned meal names for an explicit inclusive ISO date range. Missing
-  dates are unplanned; never substitute a same-named weekday from another week.
+  Read the saved meal plan for an inclusive date range.
+
+  Args:
+      start_date: First date, ISO format YYYY-MM-DD.
+      end_date: Last date, ISO format YYYY-MM-DD.
+
+  Returns a mapping of date to weekday, breakfast, lunch and dinner. A date or
+  slot that is missing has nothing planned.
   """
-  return get_meal_schedule_dict(start_date, end_date, user_name)
+  return get_meal_schedule_dict(start_date, end_date)
 
 def replace_meal_plan_range_tool(
   start_date: str,
   end_date: str,
   meal_plan: List[Dict[str, Any]],
-  user_name: str = "",
 ) -> Dict[str, Any]:
   """
-  Atomically replace every date in an explicit range with breakfast, lunch,
-  and dinner meal-name strings. The list must contain exactly one object per
-  date with plan_date, breakfast, lunch, and dinner. Use targeted edits for
-  modifications instead.
+  Save a new meal plan for a date range, replacing whatever was planned on
+  those dates. Other dates are untouched. Use update_dated_meals_tool to change
+  individual meals.
+
+  Args:
+      start_date: First date of the range, ISO YYYY-MM-DD. Not in the past.
+      end_date: Last date of the range, ISO YYYY-MM-DD.
+      meal_plan: Exactly one object per date in the range:
+          {"plan_date": "YYYY-MM-DD", "breakfast": "...", "lunch": "...", "dinner": "..."}
+          where each meal is a dish name.
   """
   meal_plan = _ensure_dict(meal_plan)
   if not isinstance(meal_plan, list):
@@ -131,11 +135,14 @@ def replace_meal_plan_range_tool(
 
 def update_dated_meals_tool(
   edits: List[Dict[str, Any]],
-  user_name: str = "",
 ) -> Dict[str, Any]:
   """
-  Atomically apply targeted dated meal edits while preserving every unrelated
-  date and meal slot. Each edit requires plan_date, meal_slot, and meal_name.
+  Change individual planned meals, leaving every other date and slot as it is.
+
+  Args:
+      edits: One object per meal to set:
+          {"plan_date": "YYYY-MM-DD", "meal_slot": "breakfast" | "lunch" | "dinner",
+           "meal_name": "..."}. Dates must not be in the past.
   """
   edits = _ensure_dict(edits)
   if not isinstance(edits, list) or not edits:
@@ -152,15 +159,25 @@ def update_dated_meals_tool(
 
 
 def remove_future_meals_tool(
-  operations: List[Dict[str, Any]], user_name: str = DEFAULT_ACTIVE_USER,
+  operations: List[Dict[str, Any]], user_name: str = "",
+  tool_context: ToolContext = None,
 ) -> Dict[str, Any]:
   """
-  Remove future meal slots, dates, ranges, or every saved future plan.
+  Remove planned meals from today onwards.
 
-  Supported actions are slot, date, range, and all. The all action resolves the
-  household's actual saved future dates before asking for confirmation. Past
-  plans are never included.
+  Args:
+      operations: One object per removal:
+          {"action": "slot", "plan_date": "YYYY-MM-DD", "meal_slot": "breakfast" | "lunch" | "dinner"}
+          {"action": "date", "plan_date": "YYYY-MM-DD"}
+          {"action": "range", "start_date": "YYYY-MM-DD", "end_date": "YYYY-MM-DD"}
+          {"action": "all"}  (every saved future plan; give no dates)
+      user_name: Leave empty; the signed-in member is used.
+
+  One slot or one date is removed immediately. Several operations, a range, or
+  all returns status=confirmation_required and removes nothing until the person
+  confirms in the app. Past dates are never touched.
   """
+  user_name = _acting_user(user_name, tool_context)
   from app.agent_confirmation import record_confirmation
   parsed = _ensure_dict(operations)
   if not isinstance(parsed, list) or not parsed:
@@ -267,28 +284,31 @@ def get_pantry_stock_tool(user_name: str = "") -> List[Dict[str, Any]]:
   """
   return db_get_pantry_stock()
 
-def get_grocery_cart_tool(user_name: str = "") -> List[Dict[str, Any]]:
+def get_grocery_cart_tool() -> List[Dict[str, Any]]:
   """
-  Fetch the current provider-agnostic shared household grocery cart.
+  Read the Kitch grocery list (the household's own shopping list, not the
+  Instamart cart). Each row has an id to use as item_id when changing it.
   """
   return db_get_grocery_cart()
 
 def modify_native_grocery_cart_tool(
   changes: List[Dict[str, Any]],
-  user_name: str = "",
 ) -> Dict[str, Any]:
-  """Apply explicit standalone item changes to the durable native Kitch cart.
+  """Add, change or remove items on the Kitch grocery list. All changes apply together.
 
-  This tool is owned by the grocery specialist. It does not generate recipes,
-  search an ordering provider, synchronize a provider cart, or place an order.
-  It is only for direct cart edits. A statement that an item is stocked or
-  available at home belongs to pantry management and pantry reconciliation,
-  not to this tool.
+  This changes only the Kitch list. It never touches the Instamart cart, writes
+  no recipe, and is not for "we already have X at home" (that is a pantry fact).
 
-  Each change requires an action:
-  - add: add the amount to an exact existing name/unit row, or create a manual row.
-  - set/update: set fields on a row resolved by item_id or exact name.
-  - remove/delete: delete a row resolved by item_id or exact name.
+  Args:
+      changes: One object per change:
+          {"action": "add", "name": "Milk", "amount": 2, "unit": "litre", "category": "Dairy"}
+              adds to the row with the same name and unit, or creates a manual row.
+          {"action": "set", "item_id": "<id from get_grocery_cart_tool>", "amount": 3, "unit": "litre"}
+              sets fields on one existing row.
+          {"action": "remove", "item_id": "<id from get_grocery_cart_tool>"}
+              deletes one existing row.
+          For set and remove, "name" may be given instead of item_id only when
+          exactly one row has that name.
   """
   parsed = _ensure_dict(changes)
   if not isinstance(parsed, list) or not parsed:
@@ -339,9 +359,10 @@ def modify_native_grocery_cart_tool(
     "provider_cart_changed": False,
   }
 
-def clear_planned_grocery_cart_tool(user_name: str = "") -> Dict[str, Any]:
+def clear_planned_grocery_cart_tool() -> Dict[str, Any]:
   """
-  Clear only agent-generated grocery rows. Manual user-added rows remain.
+  Remove every recipe-derived row from the Kitch grocery list. Rows the
+  household added by hand stay.
   """
   ok = db_clear_planned_grocery_cart()
   return {"status": "success" if ok else "error"}
@@ -350,21 +371,28 @@ def save_recipe_grocery_plan_tool(
     plan: Dict[str, Any],
     cart_items: List[Dict[str, Any]] | None = None,
     update_cart: bool = False,
-    user_name: str = ""
 ) -> Dict[str, Any]:
   """
-  Save a recipe+ingredient artifact. For grocery requests, also replace
-  agent-generated native cart rows with rows derived from the same recipe cards.
+  Save a recipe (or several) so the Recipes page can show it. With
+  update_cart=true, also replace the recipe-derived rows on the Kitch grocery
+  list with rows for these recipes; hand-added rows stay. Both are saved
+  together or not at all.
 
   Args:
-      plan: Structured recipe+grocery artifact. Include scope, request,
-            recipeCards, ingredients, pantryConsiderations, householdSize, notes.
-      cart_items: Structured native cart rows derived from the plan's ingredients.
-            Each row: name, category, amount and unit (the recipe ingredient's
-            full required quantity and unit), purchaseAmount and purchaseUnit
-            (still to buy after pantry coverage), pantryAllocation.
-      update_cart: True only when the user asked for groceries/cart/buy/order.
-      user_name: Ignored for now. Artifacts are shared household state.
+      plan: {"scope": "...", "request": "<what the person asked>",
+             "recipeCards": [{"title", "servings", "cookTime", "shortDescription",
+                              "ingredients": [{"name", "quantity", "unit"}],
+                              "steps": [...], "notes", "date", "mealSlot"}],
+             "ingredients": [...combined across cards...],
+             "pantryConsiderations": "...", "householdSize": <int>, "notes": "..."}
+      cart_items: Leave empty unless update_cart is true. One row per ingredient:
+            name, category, amount and unit (the full quantity the recipes
+            need), purchaseAmount and purchaseUnit (what is still to buy after
+            the pantry covers its share), pantryAllocation.
+      update_cart: True only when the person asked for groceries, shopping or
+            what to buy. False for a recipe on its own.
+
+  Returns the saved plan_id, needed to update or delete the recipe later.
   """
   plan = _ensure_dict(plan)
   cart_items = _ensure_dict(cart_items or [])
@@ -374,7 +402,7 @@ def save_recipe_grocery_plan_tool(
   if not isinstance(cart_items, list):
     return {"status": "error", "message": f"Expected a list for cart_items, got {type(cart_items).__name__}"}
 
-  saved = db_save_recipe_grocery_plan(plan=plan, cart_items=cart_items, update_cart=bool(update_cart), user_name=user_name)
+  saved = db_save_recipe_grocery_plan(plan=plan, cart_items=cart_items, update_cart=bool(update_cart))
   if not saved:
     return {"status": "error", "message": "Recipe+grocery plan could not be saved."}
 
@@ -384,13 +412,22 @@ def save_recipe_grocery_plan_tool(
       "Saved recipe+ingredient artifact"
       + (" and updated the native household grocery cart." if update_cart else ".")
     ),
-    "plan": saved,
-    "cart": saved.get("cart")
+    # The model wrote this recipe a moment ago, so only identifiers go back.
+    "plan_id": saved.get("id"),
+    "recipe_titles": _recipe_titles(saved),
+    "grocery_list_updated": bool(update_cart),
+    "grocery_list_item_count": len(saved.get("cart") or []) if update_cart else None,
   }
+
+
+def _recipe_titles(saved: Dict[str, Any]) -> List[str]:
+  plan = saved.get("plan") if isinstance(saved.get("plan"), dict) else saved
+  cards = plan.get("recipeCards") or plan.get("recipe_cards") or []
+  return [str(card.get("title")) for card in cards if isinstance(card, dict) and card.get("title")]
 
 def get_recipe_grocery_plan_tool(plan_id: str) -> Dict[str, Any]:
   """
-  Fetch a saved recipe+grocery artifact by id.
+  Read one saved recipe in full by its plan_id.
   """
   plan = db_get_recipe_grocery_plan(str(plan_id).strip())
   if not plan:
@@ -399,7 +436,7 @@ def get_recipe_grocery_plan_tool(plan_id: str) -> Dict[str, Any]:
 
 def list_recipe_grocery_plans_tool(limit: int = 10) -> Dict[str, Any]:
   """
-  List recent saved recipe+grocery artifacts.
+  List the most recently saved recipes, newest first, with their plan_id.
   """
   try:
     safe_limit = max(1, min(int(limit or 10), 50))
@@ -412,17 +449,33 @@ def update_recipe_grocery_plan_tool(
   plan_id: str, plan: Dict[str, Any], cart_items: List[Dict[str, Any]] | None = None,
   update_cart: bool = False,
 ) -> Dict[str, Any]:
-  """Revise an existing recipe artifact in place and update its linked planned rows when requested."""
-  saved = db_update_recipe_grocery_plan(plan_id, _ensure_dict(plan), _ensure_dict(cart_items or []), update_cart)
-  return {"status": "success", "plan": saved}
+  """Revise a saved recipe in place.
+
+  Args:
+      plan_id: The id of the saved recipe.
+      plan: The complete revised recipe, same shape as save_recipe_grocery_plan_tool.
+      cart_items: Rows for the Kitch grocery list, only when update_cart is true.
+      update_cart: True to also replace this recipe's rows on the Kitch grocery list.
+  """
+  plan = _ensure_dict(plan)
+  cart_items = _ensure_dict(cart_items or [])
+  if not isinstance(plan, dict) or not isinstance(cart_items, list):
+    return {"status": "error", "message": "plan must be an object and cart_items a list. Nothing was saved."}
+  saved = db_update_recipe_grocery_plan(str(plan_id).strip(), plan, cart_items, bool(update_cart))
+  if not saved:
+    return {"status": "error", "message": "That recipe could not be updated. Nothing was saved."}
+  return {
+    "status": "success", "plan_id": saved.get("id") or plan_id,
+    "grocery_list_updated": bool(update_cart),
+  }
 
 
 def delete_recipe_grocery_plan_tool(plan_id: str) -> Dict[str, Any]:
-  """Delete one explicitly identified recipe and its linked agent-generated cart rows."""
+  """Delete one saved recipe by plan_id, along with its rows on the Kitch grocery list."""
   return {"status": "success" if db_delete_recipe_grocery_plan(plan_id) else "not_found"}
 
 def list_grocery_providers_tool() -> Dict[str, Any]:
-  """Read provider availability without exposing credentials or mutation tools."""
+  """Report which grocery apps exist and whether each is connected. Read-only."""
   return {"status": "success", "providers": provider_registry.descriptors()}
 
 
@@ -433,10 +486,11 @@ def _provider_operation_error_result(error: ProviderOperationError) -> Dict[str,
 
 async def get_provider_cart_tool(provider: str = "") -> Dict[str, Any]:
   """
-  Read the current ordering-app cart without changing it. The provider is
-  optional; omit it to use the ordering app most recently selected in the UI.
-  The canonical provider ID is `swiggy_instamart`; natural aliases such as
-  `Instamart` and `Swiggy` are also accepted by the backend.
+  Read the live Instamart cart (items and totals) without changing it.
+
+  Args:
+      provider: Leave empty to use the grocery app selected in the app, or
+          pass "Instamart".
   """
   from app.main import grocery_checkout_service
 
@@ -449,7 +503,18 @@ async def get_provider_cart_tool(provider: str = "") -> Dict[str, Any]:
 
 
 async def instamart_conversation_tool(user_request: str) -> Dict[str, Any]:
-  """Handle safe Instamart-specific chat without payment or checkout authority."""
+  """Hand one Instamart task to the Instamart specialist and return its answer.
+
+  Use for: product search, prices and availability; coupons; order history,
+  order or payment status and delivery tracking; emptying the Instamart cart;
+  and changes to items that exist only in the Instamart cart. It cannot place,
+  pay for or cancel an order.
+
+  Args:
+      user_request: The person's request in their own words. The specialist
+          cannot see the conversation, so add any detail from earlier turns it
+          needs (item, brand, quantity, which order).
+  """
   from app.main import grocery_checkout_service
 
   request = str(user_request or "").strip()
@@ -465,7 +530,13 @@ async def configure_instamart_review_tool(
   address: str = "",
   payment_method: str = "",
 ) -> Dict[str, Any]:
-  """Select a live Instamart address or payment method for later UI review only."""
+  """Choose the saved delivery address and/or payment method for the Instamart
+  review. This only prepares the review; it never pays or orders.
+
+  Args:
+      address: The person's wording for a saved address, such as "home".
+      payment_method: The person's wording for a payment method, such as "UPI".
+  """
   from app.main import grocery_checkout_service
 
   try:
@@ -476,6 +547,28 @@ async def configure_instamart_review_tool(
   except ProviderOperationError as error:
     return _provider_operation_error_result(error)
 
+
+# Wording that asks to place or pay for an order, and wording that asks to
+# prepare a cart. A request is refused only when it asks for the first and
+# none of the second: "place my order now" is refused, while "send my list to
+# Instamart so I can order tonight" is ordinary cart preparation.
+_ORDER_PLACEMENT = re.compile(
+  r"\b(?:place|submit|confirm|complete|finali[sz]e)\b[^.;,!?]{0,24}\border\b"
+  r"|\bcheck\s?out\b"
+  r"|\bpay\b"
+)
+_CART_PREPARATION = re.compile(
+  r"\b(?:sync|synchroni[sz]e|move|send|transfer|copy|add|remove|delete|put|update|"
+  r"change|replace|swap|build|prepare|refresh|rebuild|ready)\b"
+)
+
+
+def is_order_placement_only(user_request: str) -> bool:
+  """True when a request asks to place or pay for an order and nothing else."""
+  normalized = " ".join(str(user_request or "").casefold().split())
+  return bool(_ORDER_PLACEMENT.search(normalized)) and not _CART_PREPARATION.search(normalized)
+
+
 async def sync_provider_cart_tool(
   user_request: str,
   provider: str = "",
@@ -484,9 +577,25 @@ async def sync_provider_cart_tool(
   native_cart_changes: List[Dict[str, Any]] | None = None,
 ) -> Dict[str, Any]:
   """
-  Synchronize the native household grocery cart to an explicitly named
-  provider or the provider most recently selected in the UI. This reversible
-  operation can never authenticate, change the default provider, or order.
+  Rebuild the Instamart cart from the Kitch grocery list. Each list item is
+  matched to a real Instamart product and the Instamart cart is replaced with
+  the result. Reversible; it never orders or pays. It can take a minute or two.
+
+  Args:
+      user_request: The person's request in their own words. Brand, pack and
+          quantity wishes in it guide product matching.
+      provider: Leave empty to use the grocery app selected in the app.
+      cart_item_ids: Leave empty to sync every eligible list item, or pass the
+          ids of the Kitch list rows to sync.
+      selected_address_id: Leave empty to keep the delivery address already
+          chosen for Instamart.
+      native_cart_changes: Optional edits to apply to the Kitch list first, in
+          the same shape as modify_native_grocery_cart_tool changes. Use this
+          when the person asks to add, remove or change an item "on Instamart",
+          so the list and the Instamart cart stay the same.
+
+  Returns matched_item_count and unavailable_items. Tell the person about every
+  unavailable item.
   """
   from app.main import grocery_checkout_service
 
@@ -496,16 +605,7 @@ async def sync_provider_cart_tool(
       "status": "error",
       "message": "An explicit user request to synchronize an ordering app is required.",
     }
-  normalized_request = " ".join(request.casefold().split())
-  checkout_request = (
-    "checkout" in normalized_request
-    or bool(re.search(
-      r"\b(place|submit|confirm|complete|pay(?:\s+for)?)\b.{0,40}\border\b",
-      normalized_request,
-    ))
-    or bool(re.search(r"\border\b.{0,24}\b(now|it|this|these|cart)\b", normalized_request))
-  )
-  if checkout_request:
+  if is_order_placement_only(request):
     return {
       "status": "blocked",
       "code": "ui_checkout_required",
@@ -544,6 +644,7 @@ async def sync_provider_cart_tool(
     "native_cart_changed": bool(result.get("native_cart_changed")),
     "provider_cart_changed": provider_cart_changed,
     "message": review.get("message") or result.get("message") or "Provider cart synchronized.",
+    "order_placement": "Only from the Groceries screen, after the person reviews the cart.",
     "ui_action": (
       "UPDATE_PROVIDER_CART"
       if provider_cart_changed
@@ -551,16 +652,26 @@ async def sync_provider_cart_tool(
     ),
   }
 
-def get_pantry_state_tool(user_name: str = "") -> Dict[str, Any]:
-  """Read pantry rows, optimistic revision, and full-review timestamp."""
+def get_pantry_state_tool() -> Dict[str, Any]:
+  """Read the pantry: its rows, the revision to pass as expected_revision when
+  changing it, and when it was last fully reviewed."""
   return db_get_pantry_state()
 
 
 async def patch_pantry_tool(
   changes: List[Dict[str, Any]], expected_revision: int,
-  user_name: str = DEFAULT_ACTIVE_USER,
 ) -> Dict[str, Any]:
-  """Atomically add, set, adjust, or remove pantry rows without changing the native cart."""
+  """Change pantry rows. All changes apply together; the grocery list is not touched.
+
+  Args:
+      changes: One object per item:
+          {"action": "add", "name": "Eggs", "amount": 6, "unit": "piece"}     newly bought stock
+          {"action": "set", "name": "Eggs", "amount": 4, "unit": "piece"}     what is there now
+          {"action": "adjust", "name": "Milk", "amount": -0.5, "unit": "litre"}  relative change
+          {"action": "remove", "name": "Eggs"}                                 delete the row
+          add, set and adjust always need a numeric amount.
+      expected_revision: The revision from get_pantry_state_tool.
+  """
   from app.pantry_service import mutate_pantry
   parsed = _ensure_dict(changes)
   if not isinstance(parsed, list) or not parsed:
@@ -588,9 +699,14 @@ async def patch_pantry_tool(
 
 async def reconcile_native_cart_with_pantry_tool(
   expected_revision: int,
-  user_name: str = DEFAULT_ACTIVE_USER,
 ) -> Dict[str, Any]:
-  """Explicitly recalculate native purchase quantities from the current pantry."""
+  """Recalculate how much of each grocery-list item still needs buying, given
+  what the pantry holds now. Call only when the person asks for the list to be
+  updated from the pantry.
+
+  Args:
+      expected_revision: The revision from get_pantry_state_tool.
+  """
   from app.pantry_service import reconcile_native_cart_with_pantry
   result = await reconcile_native_cart_with_pantry(expected_revision=expected_revision)
   return {"status": "success", **result, "ui_action": "UPDATE_GROCERY_CART"}
@@ -598,10 +714,19 @@ async def reconcile_native_cart_with_pantry_tool(
 
 async def replace_pantry_tool(
   items: List[Dict[str, Any]], expected_revision: int,
-  user_name: str = DEFAULT_ACTIVE_USER,
+  user_name: str = "", tool_context: ToolContext = None,
 ) -> Dict[str, Any]:
-  """Request confirmation for a complete pantry replacement, including empty."""
+  """Ask the person to confirm replacing the whole pantry. Nothing changes until
+  they confirm in the app.
+
+  Args:
+      items: The complete new pantry, each {"name", "amount", "unit"}. An empty
+          list means an empty pantry.
+      expected_revision: The revision from get_pantry_state_tool.
+      user_name: Leave empty; the signed-in member is used.
+  """
   from app.agent_confirmation import record_confirmation
+  user_name = _acting_user(user_name, tool_context)
   parsed = _ensure_dict(items)
   if not isinstance(parsed, list):
     return {"status": "error", "message": "items must be a list"}
@@ -639,8 +764,18 @@ def log_macros_tool(
     tool_context: ToolContext = None,
 ) -> str:
   """
-  Record one food entry. Supply meal_type or consumed_at only when the user states
-  that context; otherwise household-local submission time assigns both.
+  Log one thing the active user ate to their nutrition diary.
+
+  Args:
+      user_name: The active user's name. The signed-in member is always used.
+      meal_name: What was eaten.
+      calories, protein, carbs, fat, fiber: Estimates for the whole portion
+          eaten, in kcal and grams.
+      quantity, unit: How much was eaten, for display (for example 2, "roti").
+      meal_type: "breakfast", "lunch", "snack" or "dinner", only when the person
+          names it. Leave empty otherwise.
+      consumed_at: ISO date-time of eating. Use the time the person gave, or
+          the request time from the turn context.
   """
   active_user = _request_user(user_name, tool_context)
   db_log_macros(
@@ -650,19 +785,40 @@ def log_macros_tool(
   return f"Successfully logged meal '{meal_name}' ({calories} kcal) to {active_user}'s journal."
 
 def get_macro_diary_tool(
+  start_date: str = "", end_date: str = "",
   user_name: str = "", tool_context: ToolContext = None,
 ) -> List[Dict[str, Any]]:
   """
-  Query Supabase to fetch the daily plate log history and macros for a user.
+  Read the active user's nutrition diary entries, each with its id, date, meal
+  and macros.
+
+  Args:
+      start_date: First date, ISO YYYY-MM-DD. Empty means six days before end_date.
+      end_date: Last date, ISO YYYY-MM-DD. Empty means today.
+      user_name: Leave empty; the signed-in member is used.
   """
-  return db_get_macro_diary(_request_user(user_name, tool_context))
+  today = calendar_context(get_household_timezone())["today"]
+  try:
+    last = parse_iso_date(end_date) if str(end_date or "").strip() else today
+    first = parse_iso_date(start_date) if str(start_date or "").strip() else last - timedelta(days=6)
+  except ValueError:
+    return [{"status": "error", "message": "Dates must be ISO calendar dates (YYYY-MM-DD)."}]
+  return db_get_macro_diary(
+    _request_user(user_name, tool_context), first.isoformat(), last.isoformat(),
+  )
 
 
 def update_nutrition_entry_tool(
   user_name: str, entry_id: int, updates: Dict[str, Any],
   tool_context: ToolContext = None,
 ) -> Dict[str, Any]:
-  """Correct one explicitly identified nutrition entry."""
+  """Correct one diary entry.
+
+  Args:
+      user_name: The active user's name. The signed-in member is always used.
+      entry_id: The entry's id from get_macro_diary_tool.
+      updates: Only the fields to change, for example {"calories": 320, "meal_type": "lunch"}.
+  """
   return {"status": "success", "entry": db_update_macro_entry(
     _request_user(user_name, tool_context), entry_id, _ensure_dict(updates),
   )}
@@ -671,7 +827,7 @@ def update_nutrition_entry_tool(
 def delete_nutrition_entry_tool(
   user_name: str, entry_id: int, tool_context: ToolContext = None,
 ) -> Dict[str, Any]:
-  """Delete one explicitly identified nutrition entry."""
+  """Delete one diary entry by its id from get_macro_diary_tool."""
   return {"status": "success" if db_delete_macro_entry(
     _request_user(user_name, tool_context), entry_id,
   ) else "not_found"}
@@ -680,7 +836,13 @@ def delete_nutrition_entry_tool(
 def clear_nutrition_day_tool(
   user_name: str, diary_date: str = "", tool_context: ToolContext = None,
 ) -> Dict[str, Any]:
-  """Request confirmation before clearing all nutrition entries for one day."""
+  """Ask the person to confirm clearing every diary entry for one day. Nothing
+  is removed until they confirm in the app.
+
+  Args:
+      user_name: The active user's name. The signed-in member is always used.
+      diary_date: The day to clear, ISO YYYY-MM-DD. Empty means today.
+  """
   from app.agent_confirmation import record_confirmation
   active_user = _request_user(user_name, tool_context)
   pending = db_create_pending_agent_action(
@@ -701,7 +863,8 @@ def update_nutrition_targets_tool(
   protein_target_g: int = 0, carbs_target_g: int = 0, fat_target_g: int = 0,
   tool_context: ToolContext = None,
 ) -> Dict[str, Any]:
-  """Update deterministic personal nutrition goals outside the household profile."""
+  """Set the active user's daily nutrition goals. Pass only the goals to change;
+  a value of 0 leaves that goal as it is."""
   updates = {
     key: value for key, value in {
       "daily_calorie_target": daily_calorie_target,
@@ -718,7 +881,12 @@ def update_nutrition_targets_tool(
 def update_household_configuration_tool(
   household_size: int = 0, timezone_name: str = "",
 ) -> Dict[str, Any]:
-  """Update factual household configuration; semantic preferences are unavailable."""
+  """Change the household's size and/or timezone. Food preferences do not belong here.
+
+  Args:
+      household_size: Number of people, or 0 to leave unchanged.
+      timezone_name: IANA timezone such as "Asia/Kolkata", or empty to leave unchanged.
+  """
   current = db_get_household_profile()
   profile = db_update_household_profile(
     household_size=household_size or current["household_size"],

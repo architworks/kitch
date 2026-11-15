@@ -24,11 +24,10 @@ from app.providers.base import ProviderOperationError  # noqa: E402
 
 class NativeGroceryCartMutationTests(unittest.TestCase):
     def test_grocery_agent_distinguishes_stocked_items_from_direct_cart_edits(self):
-        from app.agent.core import recipe_grocery_planner
+        from app.agent.core import KITCH_STATIC_INSTRUCTION as instruction
 
-        instruction = str(recipe_grocery_planner.instruction)
-        self.assertIn("not statements that items are already stocked", instruction)
-        self.assertIn("do not translate that pantry statement into manual cart removals", instruction)
+        self.assertIn("already at home is a pantry fact, not a list edit", instruction)
+        self.assertIn("Do not turn 'we have eggs' into removing eggs from the list", instruction)
 
     def test_add_creates_a_manual_standalone_row(self):
         saved = {
@@ -234,23 +233,40 @@ class AgentTopologyContractTests(unittest.TestCase):
         core = (ROOT / "backend" / "app" / "agent" / "core.py").read_text(
             encoding="utf-8"
         )
-        self.assertIn(
-            "answer with the exact saved meal for that date and slot",
-            core,
-        )
+        self.assertIn("Give the exact saved meal and do not add", core)
 
-    def test_provider_sync_is_owned_by_recipe_grocery_specialist(self):
-        core = (ROOT / "backend" / "app" / "agent" / "core.py").read_text(
-            encoding="utf-8"
-        )
-        self.assertIn("sync_provider_cart_tool", core)
-        self.assertIn("get_provider_cart_tool", core)
-        self.assertIn("modify_native_grocery_cart_tool", core)
-        coordinator = core.split("kitch_coordinator =", 1)[1]
-        self.assertNotIn("sync_provider_cart_tool,", coordinator.split("before_agent_callback", 1)[0])
-        self.assertNotIn("get_provider_cart_tool,", coordinator.split("before_agent_callback", 1)[0])
-        self.assertNotIn("list_grocery_providers_tool,", coordinator.split("before_agent_callback", 1)[0])
-        self.assertIn("All recipes, pantry, native grocery cart", coordinator)
+    def test_one_chat_agent_owns_household_tools_and_no_checkout(self):
+        from app.agent import core
+
+        names = {getattr(tool, "__name__", "") for tool in core.kitch_agent.tools}
+        for expected in (
+            "update_dated_meals_tool", "save_recipe_grocery_plan_tool",
+            "modify_native_grocery_cart_tool", "patch_pantry_tool", "log_macros_tool",
+            "sync_provider_cart_tool", "get_provider_cart_tool", "instamart_conversation_tool",
+        ):
+            self.assertIn(expected, names)
+        self.assertFalse(core.kitch_agent.sub_agents)
+        self.assertFalse(any("checkout" in name or "order" in name for name in names))
+        self.assertIs(core.app_instance.root_agent, core.kitch_agent)
+
+    def test_prompt_prefix_is_static_and_turn_context_is_dynamic(self):
+        from app.agent import core
+
+        self.assertNotIn("{", core.KITCH_STATIC_INSTRUCTION)
+        self.assertIn("{saved_meals?}", core.KITCH_TURN_CONTEXT)
+        self.assertEqual(core.kitch_agent.static_instruction, core.KITCH_STATIC_INSTRUCTION)
+
+    def test_ordinary_cart_wording_is_not_mistaken_for_checkout(self):
+        for request in (
+            "Add milk to my Instamart cart so I can order it later",
+            "Move my grocery list to Instamart, I'll order this evening",
+            "Sync the cart to Instamart and get it ready for checkout",
+            "Sync to Instamart; I will complete the order in the app",
+            "Remove eggs from the Instamart cart",
+        ):
+            self.assertFalse(tools.is_order_placement_only(request), request)
+        for request in ("Place my Instamart order now", "Checkout", "Pay for it"):
+            self.assertTrue(tools.is_order_placement_only(request), request)
 
     def test_atomic_native_cart_migration_is_backend_only(self):
         migration = (

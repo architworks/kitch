@@ -114,6 +114,61 @@ export const requireSuccessfulResponse = async (response) => {
   throw new ApiResponseError(response.status, body?.detail || body);
 };
 
+// Reads a streamed chat turn (newline-delimited JSON from /api/chat/stream).
+// Calls onEvent for every step line and resolves with the final reply, or
+// throws ApiResponseError when the turn ended in an error. The server pings
+// every 15 s, so a silent connection is treated as lost.
+export const readChatStream = async (response, onEvent, { idleMs = 45_000 } = {}) => {
+  let final = null;
+  const handle = (line) => {
+    if (!line.trim()) return;
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (event.type === "done" || event.type === "error") final = event;
+    else if (event.type === "step") onEvent(event);
+  };
+  if (!response.body?.getReader) {
+    (await response.text()).split("\n").forEach(handle);
+  } else {
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let idle = null;
+    let timedOut = false;
+    const arm = () => {
+      globalThis.clearTimeout(idle);
+      idle = globalThis.setTimeout(() => { timedOut = true; reader.cancel().catch(() => {}); }, idleMs);
+    };
+    try {
+      arm();
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        arm();
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split("\n");
+        buffer = lines.pop();
+        lines.forEach(handle);
+      }
+      handle(buffer + decoder.decode());
+    } finally {
+      globalThis.clearTimeout(idle);
+    }
+    if (timedOut && !final) {
+      const error = new Error("The connection to Kitch went quiet.");
+      error.name = "AbortError";
+      throw error;
+    }
+  }
+  if (!final) throw new Error("Failed to fetch");
+  if (final.type === "error") throw new ApiResponseError(final.status, final.detail);
+  return final;
+};
+
 export const apiErrorMessage = (error, fallback) => {
   if (error instanceof ApiResponseError && error.isPersistenceFailure) {
     return PERSISTENCE_FAILURE_MESSAGE;

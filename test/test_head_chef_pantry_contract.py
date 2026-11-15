@@ -194,21 +194,18 @@ class CheckedInSchemaContractTests(unittest.TestCase):
 
     def test_vision_agent_has_no_mutation_tools(self):
         core = (ROOT / "backend/app/agent/core.py").read_text()
-        vision = core.split("vision_scanner =", 1)[1].split("nutrition_tracker =", 1)[0]
+        vision = core.split("vision_scanner =", 1)[1].split("pantry_reconciliation_agent =", 1)[0]
         self.assertIn("tools=[]", vision)
         self.assertIn("output_schema=PhotoAnalysis", vision)
         self.assertIn('mode="chat"', vision)
 
-    def test_specialists_are_task_scoped_and_one_shot_runners_use_valid_root_mode(self):
+    def test_one_shot_runners_use_valid_root_mode_and_no_task_specialists_remain(self):
         core = (ROOT / "backend/app/agent/core.py").read_text()
-        chef = core.split("chef_planner =", 1)[1].split("vision_scanner =", 1)[0]
-        nutrition = core.split("nutrition_tracker =", 1)[1].split("pantry_reconciliation_agent =", 1)[0]
-        recipe = core.split("recipe_grocery_planner =", 1)[1].split("kitch_coordinator =", 1)[0]
-        reconciliation = core.split("pantry_reconciliation_agent =", 1)[1].split("recipe_grocery_planner =", 1)[0]
-        self.assertIn('mode="task"', chef)
-        self.assertIn('mode="task"', nutrition)
-        self.assertIn('mode="task"', recipe)
+        reconciliation = core.split("pantry_reconciliation_agent =", 1)[1].split("COMPACTION_INTERVAL", 1)[0]
         self.assertIn('mode="chat"', reconciliation)
+        self.assertIn("tools=[]", reconciliation)
+        self.assertNotIn('mode="task"', core)
+        self.assertNotIn("sub_agents=", core)
 
 
 class ToolErrorPolicyTests(unittest.TestCase):

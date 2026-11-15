@@ -194,12 +194,8 @@ class MemoryFactoryTests(unittest.TestCase):
         finally:
             memory_module.end_memory_auth_scope(token)
 
-    def test_specialists_share_memory_tools_but_coordinator_does_not(self):
-        from app.agent.core import (
-            chef_planner,
-            kitch_coordinator,
-            recipe_grocery_planner,
-        )
+    def test_chat_agent_has_the_household_memory_tools(self):
+        from app.agent.core import kitch_agent
 
         def tool_names(agent):
             return {
@@ -208,9 +204,7 @@ class MemoryFactoryTests(unittest.TestCase):
             }
 
         expected = {"search_household_memory_tool", "update_household_memory_tool"}
-        self.assertTrue(expected.issubset(tool_names(chef_planner)))
-        self.assertTrue(expected.issubset(tool_names(recipe_grocery_planner)))
-        self.assertTrue(expected.isdisjoint(tool_names(kitch_coordinator)))
+        self.assertTrue(expected.issubset(tool_names(kitch_agent)))
 
 
 class HouseholdMemoryToolTests(unittest.IsolatedAsyncioTestCase):

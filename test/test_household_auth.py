@@ -460,7 +460,9 @@ for module in (
                 })
                 self.assertEqual(response.status_code, 422)
 
-    def _chat_with_tool_responses(self, tool_responses, message="what's in my cart?", runner=None):
+    def _chat_with_tool_responses(
+        self, tool_responses, message="what's in my cart?", runner=None, path="/api/chat",
+    ):
         """Run one chat turn whose agent returns the given tool responses."""
         from contextlib import ExitStack
         from types import SimpleNamespace
@@ -512,12 +514,15 @@ for module in (
             ))
             with TestClient(app, raise_server_exceptions=False) as client:
                 client.cookies.set("kitch_session", cookie)
-                response = client.post("/api/chat", json={
+                response = client.post(path, json={
                     "message": message, "active_user": "Owner",
                     "planner_context": {"visible_week_start": "", "selected_date": ""},
                     "pantry_stock": [], "grocery_list": [],
                 })
         self.assertEqual(response.status_code, 200, response.text)
+        if path == main.CHAT_STREAM_PATH:
+            import json as _json
+            return [_json.loads(line) for line in response.text.splitlines() if line.strip()]
         return response.json()
 
     def test_chat_run_that_hits_its_limit_gets_a_clear_reply(self):
@@ -551,6 +556,64 @@ for module in (
             {"status": "success", "provider": "swiggy_instamart", "items": []},
         ])
         self.assertEqual(body["provider_sources"], ["swiggy_instamart"])
+
+    def test_streamed_chat_sends_real_steps_then_the_same_reply(self):
+        from types import SimpleNamespace
+
+        def call_event(call_id, name, args):
+            part = SimpleNamespace(
+                function_call=SimpleNamespace(id=call_id, name=name, args=args),
+                function_response=None, text=None,
+            )
+            return SimpleNamespace(content=SimpleNamespace(parts=[part]), is_final_response=lambda: False)
+
+        def result_event(call_id, response):
+            part = SimpleNamespace(
+                function_call=None,
+                function_response=SimpleNamespace(id=call_id, name="", response=response), text=None,
+            )
+            return SimpleNamespace(content=SimpleNamespace(parts=[part]), is_final_response=lambda: False)
+
+        class SteppingRunner:
+            async def run_async(self, **_):
+                yield call_event("a", "get_current_datetime", {})
+                yield result_event("a", {"now": "x"})
+                yield call_event("b", "get_pantry_state_tool", {})
+                yield result_event("b", {"items": []})
+                yield call_event("c", "search_products", {"query": "paneer"})
+                yield result_event("c", {"isError": True})
+                final = SimpleNamespace(function_call=None, function_response=None, text="Here you go.")
+                yield SimpleNamespace(content=SimpleNamespace(parts=[final]), is_final_response=lambda: True)
+
+        lines = self._chat_with_tool_responses([], runner=SteppingRunner(), path=main.CHAT_STREAM_PATH)
+        steps = [line for line in lines if line["type"] == "step"]
+        self.assertEqual(
+            [(step["state"], step.get("label")) for step in steps],
+            [
+                ("now", "Checking the pantry"), ("done", None),
+                ("now", "Looking up paneer on Instamart"), ("snag", None),
+            ],
+        )
+        self.assertEqual(lines[-1]["type"], "done")
+        self.assertEqual(lines[-1]["text"], "Here you go.")
+        # Usage is recorded once, when the streamed turn ends.
+        self.assertEqual(self.recorded_usage.call_count, 1)
+        self.assertEqual(self.recorded_usage.call_args.args[0]["outcome"], "ok")
+
+    def test_streamed_chat_reports_a_failed_turn_in_the_stream(self):
+        class BrokenRunner:
+            async def run_async(self, **_):
+                raise RuntimeError("model down")
+                yield  # pragma: no cover
+
+        with patch("app.main._forget_failed_chat_session", new_callable=AsyncMock) as forget:
+            lines = self._chat_with_tool_responses([], runner=BrokenRunner(), path=main.CHAT_STREAM_PATH)
+        forget.assert_awaited_once()
+        self.assertTrue(all(forget.await_args.args))
+        self.assertEqual(lines[-1]["type"], "error")
+        self.assertEqual(lines[-1]["status"], 500)
+        self.assertEqual(lines[-1]["detail"]["code"], "chat_failed")
+        self.assertEqual(self.recorded_usage.call_args.args[0]["outcome"], "error")
 
     def test_instamart_cancellation_guidance_is_attributed_to_instamart(self):
         body = self._chat_with_tool_responses([], message="cancel my instamart order")

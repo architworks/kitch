@@ -8,39 +8,31 @@ This is the authoritative description of the Gemini + Google ADK topology, domai
 flowchart TB
     User[Household member] --> API[FastAPI]
     API --> MainRunner[Long-lived ADK App + Runner]
-    subgraph Team[Kitch head-chef agent team]
-        Coordinator[AGENT: kitch_coordinator]
-        Chef[AGENT: chef_planner]
-        Recipe[AGENT: recipe_grocery_planner]
-        Nutrition[AGENT: nutrition_tracker]
-        Coordinator -->|bounded task| Chef
-        Coordinator -->|bounded task| Recipe
-        Coordinator -->|bounded task| Nutrition
-    end
-    MainRunner --> Coordinator
-    Coordinator --> Settings[TOOL: household settings]
-    Chef --> MealTools[TOOLS: dated meal-plan read/write/remove]
-    Recipe --> KitchenTools[TOOLS: recipe, pantry, native cart, provider sync]
-    Nutrition --> NutritionTools[TOOLS: diary read/log/correct/delete]
-    Settings --> Storage[(Selected structured storage)]
-    MealTools --> Storage
+    MainRunner --> Kitch[AGENT: kitch]
+    Kitch --> PlanTools[TOOLS: dated meal-plan read/write/remove]
+    Kitch --> KitchenTools[TOOLS: recipe, grocery list, pantry]
+    Kitch --> NutritionTools[TOOLS: diary read/log/correct/delete, goals]
+    Kitch --> Settings[TOOL: household settings]
+    Kitch --> MemoryTools[TOOLS: household memory search/update]
+    PlanTools --> Storage[(Selected structured storage)]
     KitchenTools --> Storage
     NutritionTools --> Storage
-    Chef --> MemoryTools[TOOLS: household memory search/update]
-    Recipe --> MemoryTools
+    Settings --> Storage
     MemoryTools --> Memory[(Selected ADK memory service)]
-    subgraph VisionRuntime[One-shot non-mutating image runtime]
-        Vision[AGENT: vision_scanner]
-    end
-    API --> Vision
-    Vision -->|meal observation| Nutrition
-    Vision -->|pantry observation| Recipe
-    Vision -->|ambiguous| Clarify[No mutation; ask user]
-    Recipe --> Checkout[GroceryCheckoutService]
-    Checkout --> InstamartAgent[AGENT: instamart_cart_agent]
+    Kitch --> ProviderTools[TOOLS: Instamart sync, read, review choice, ask]
+    ProviderTools --> Checkout[GroceryCheckoutService]
+    Checkout --> InstamartAgent[AGENTS: instamart_cart_agent, instamart_conversation_agent]
     InstamartAgent --> MemoryTools
     InstamartAgent --> Policy[CommerceToolPolicy]
     Policy --> InstamartMCP[Swiggy Instamart MCP]
+    subgraph OneShot[One-shot non-mutating runtimes]
+        Vision[AGENT: vision_scanner]
+        Recon[AGENT: pantry_reconciliation_mode]
+    end
+    API --> Vision
+    Vision -->|meal or pantry observation| Kitch
+    Vision -->|ambiguous| Clarify[No mutation; ask user]
+    KitchenTools -->|explicit reconcile only| Recon
 ```
 
 Every box labelled `AGENT` is a Gemini-backed ADK `LlmAgent`. Tools and
@@ -49,14 +41,32 @@ state. ADK in-memory memory or Vertex AI Memory Bank provides flexible
 household context. Conversation sessions remain process-local and
 intentionally temporary.
 
-The three domain specialists run in ADK `task` mode. Every new household chat turn therefore begins at `kitch_coordinator`; a previous specialist cannot retain routing control over the next message. The coordinator can complete its own household-setting operation and then invoke the appropriate specialist in the same turn.
+`kitch` is the only conversational agent. It sees the whole conversation, holds
+every household tool, and answers the person directly. There is no coordinator
+and there are no specialist sub-agents: a turn is the model's own tool loop, so
+a simple edit costs two or three model calls and a follow-up such as "make it
+Wednesday instead" is read with the earlier turn in view.
 
-If one message combines a coordinator-owned setting change with specialist
-work, the coordinator persists the setting first and delegates only after the
-tool confirms success. A failed setting write cannot be inferred as successful
-from the user's wording.
+Agents are kept separate only where isolation earns its cost:
 
-`vision_scanner` is a real agent but not a conversational sub-agent. It is logically one-shot so image classification does not inherit chat assumptions and cannot mutate state. ADK requires a root `LlmAgent` to use `chat` mode, so isolation is provided by a unique session for every upload plus `include_contents="none"`. It returns exactly `meal`, `pantry`, or `ambiguous`, structured observations, and no confidence score. Camera and Gallery are only upload mechanisms.
+- The **Instamart agents** read large, untrusted catalogue results and make
+  many provider calls. They run in their own session behind
+  `GroceryCheckoutService` and return a condensed result.
+- **`vision_scanner`** and **`pantry_reconciliation_mode`** are one-shot calls
+  with no tools and a fixed output schema.
+
+### Prompt layout
+
+`kitch` has a static instruction with no placeholders
+(`KITCH_STATIC_INSTRUCTION`). Together with the tool declarations it forms a
+stable prompt prefix that the model provider can cache. Everything that
+changes per turn is in `KITCH_TURN_CONTEXT`, which ADK sends after the static
+part: today's date, the active user, the household, the planner week on screen,
+and the meals saved from today to the end of next week. The time of day is
+never written into the prompt text; tools that need the request time read it
+from the turn context line or session state.
+
+`vision_scanner` is a real agent but not part of the conversation. It is logically one-shot so image classification does not inherit chat assumptions and cannot mutate state. ADK requires a root `LlmAgent` to use `chat` mode, so isolation is provided by a unique session for every upload plus `include_contents="none"`. It returns exactly `meal`, `pantry`, or `ambiguous`, structured observations, and no confidence score. Camera and Gallery are only upload mechanisms.
 
 `pantry_reconciliation_mode` uses the same isolated-runner pattern and is invoked only after an explicit request to update the native cart from pantry state. It reasons about real-world coverage; the backend validates exact cart IDs and nonnegative quantities before committing the cart changes.
 
@@ -64,21 +74,23 @@ from the user's wording.
 
 | Agent | Reads | May mutate | Cannot do |
 | --- | --- | --- | --- |
-| `kitch_coordinator` | Routing context and provider status | Factual household size and timezone | Semantic preferences, provider auth/selection, carts, payment, order |
-| `chef_planner` | Exact dated plans, calendar context, preference memory | Future ranges, slots and dates; natural-language planning preferences; bulk removal after confirmation | Recipes, pantry, groceries, past plans |
-| `recipe_grocery_planner` | Recipes, pantry, native cart, memory, provider status | Recipes, pantry, native cart, preferences, reversible provider sync | OAuth, provider default, payment, checkout, cancellation |
-| `nutrition_tracker` | Active user's diary and nutrition goals | Log, correct, delete one entry; update nutrition goals; clear day after confirmation | Pantry or household plans |
+| `kitch` | Dated plans, recipes, grocery list, pantry, the active user's diary and goals, household memory, provider status and live provider cart | Future meal plans; recipes; grocery list; pantry; the active user's diary and goals; household memory; household size and timezone; reversible provider sync. Bulk deletion and full replacement only after UI confirmation | OAuth, provider selection, payment, checkout, cancellation, past meal plans, another member's diary |
 | `vision_scanner` | Image and accompanying text | Nothing | Tools or persistence claims |
-| `instamart_cart_agent` | Scoped intent, preferences and allowed MCP tools | Instamart cart during authorized operation | Checkout, auth, address mutation, provider default |
+| `pantry_reconciliation_mode` | Supplied pantry and cart rows | Nothing; the backend applies its validated output | Tools, inventing cart IDs |
+| `instamart_cart_agent` | Scoped native items, preferences and allowed MCP tools | Instamart cart during an authorized sync | Checkout, clearing carts, address mutation, provider default |
+| `instamart_conversation_agent` | One request, the selected address id and allowed MCP tools | Instamart cart and coupons when the request asks | Checkout, confirmation, address or payment selection |
 
-The complete team is the “head chef.” The coordinator routes; it does not accumulate every domain mutation tool.
+Authority is enforced by tools and backend state, not by which agent holds a
+tool: destructive actions create `pending_agent_actions` rows, provider calls
+pass `CommerceToolPolicy`, and checkout exists only in the UI Place Order
+endpoint.
 
 ## Pantry model
 
-Pantry is shared household state. Recipe/Grocery Planner reads rows, `pantry_revision`, and `pantry_reviewed_at`.
+Pantry is shared household state. Kitch reads rows, `pantry_revision`, and `pantry_reviewed_at`.
 
 - `patch_pantry_tool` atomically applies `add`, `set`, `adjust`, and single `remove` operations.
-- Recipe/Grocery Planner reads the current pantry before proposing a mutation.
+- Kitch reads the current pantry before proposing a mutation.
   Every quantity-bearing mutation includes an explicit amount from the user or
   structured image observation; an omitted amount is rejected before storage.
 - `replace_pantry_tool` creates a pending destructive action; an empty replacement means an empty pantry.
@@ -93,18 +105,16 @@ The retired `already_stocked` and `stock_note` snapshots must not return.
 ## Image routing
 
 1. FastAPI sends the same image+text payload to Vision Scanner for Camera and Gallery.
-2. `meal` routes to Nutrition Tracker.
-3. `pantry` routes to Recipe/Grocery Planner.
+2. `meal` is sent to `kitch` as a structured observation to log in the diary.
+3. `pantry` is sent to `kitch` as structured pantry changes to save.
 4. `ambiguous` makes no mutation. The browser retains the file and offers “Treat as meal” and “Treat as pantry.”
 
 ## Memory
 
 Household dietary style, food, allergy, planning style, brand, pack, and
 ordering context remains natural-language ADK memory, not profile columns or
-relational catalogue rules. Chef Planner, Recipe/Grocery Planner, and the
-Instamart Cart Agent share `search_household_memory_tool` and
-`update_household_memory_tool`. The coordinator routes preference-related work
-instead of owning another memory tool.
+relational catalogue rules. `kitch` and the Instamart cart agent share
+`search_household_memory_tool` and `update_household_memory_tool`.
 
 In deployed mode those tools use `VertexAiMemoryBankService`, scoped by app
 `kitch` and the stable household-owner profile UUID. Updates are valid ADK
@@ -126,7 +136,11 @@ substitutes for preference memory.
 
 ## Commerce safety
 
-Recipe/Grocery Planner owns `sync_provider_cart_tool`. A provider named in chat applies only to that operation; otherwise the backend uses the provider last selected in the UI. Chat never changes that selection.
+`kitch` calls `sync_provider_cart_tool`. A provider named in chat applies only to that operation; otherwise the backend uses the provider last selected in the UI. Chat never changes that selection.
+
+The Kitch grocery list is the source of truth. A request to add, remove or change an item "on Instamart" is applied to the list and then synchronized in the same tool call (`native_cart_changes`), so the next sync cannot undo it. The Instamart conversation agent changes the provider cart directly only for items that exist there alone, or to empty the cart. Because Instamart's `update_cart` replaces the whole cart, that agent always reads the cart, sends the complete new cart, and confirms it with a second read.
+
+`sync_provider_cart_tool` refuses a request only when it asks to place or pay for an order and asks for no cart preparation. Wording such as "send my list to Instamart so I can order tonight" is ordinary cart preparation.
 
 Provider-specific Instamart conversation requests are delegated through one
 Kitch gateway to a dedicated Instamart agent. The agent calls its safe MCP
@@ -158,20 +172,20 @@ Single explicitly identified deletions execute directly. Bulk deletion and compl
 
 Accepted:
 
-- Domain ownership stays split among planning, recipe/grocery/pantry, and nutrition specialists.
+- One chat agent owns the household conversation; isolation is reserved for provider catalogue work and one-shot structured calls. See `agent_topology_review_2026-11.md` for the reasoning.
 - Vision is non-mutating and classifies before persistence.
 - Preference memory remains flexible text.
 - Household profiles contain factual identity/configuration only; nutrition
   goals and provider workflow selection have separate structured ownership.
 - Native cart is the durable conduit between planning and provider projections.
-- Provider sync belongs to Recipe/Grocery Planner; ordering remains UI-only.
+- Provider sync is a reversible chat tool; ordering remains UI-only.
 - Pantry mutation and pantry-to-cart reconciliation are separate explicit
   operations; changing pantry stock does not silently rewrite purchase intent.
 - UI sync and explicit chat sync share the same guarded provider-cart workflow.
 
 Rejected:
 
-- Giving every mutation tool to the coordinator: this makes routing and authority opaque.
+- A coordinator that delegates to isolated task specialists (the topology until November 2026): every delegated turn cost two extra model calls, specialists could not see the conversation, recipes were generated three times, and Instamart requests were paraphrased on the way down.
 - Keeping nutrition inside Vision Scanner: interpretation and diary ownership differ.
 - Inferring image purpose from Camera or Gallery.
 - A pantry-only `clear_pantry` tool: replacement consistently covers empty, partial, and observed inventories.
@@ -182,7 +196,7 @@ Rejected:
   interprets real-world quantities while the application enforces only
   functionally necessary invariants such as item identity and explicit amount.
 - A `grocery_ordering_agent` router before demonstrated multi-provider routing complexity.
-- Provider-specific coordinator sync tools; one provider-neutral specialist tool avoids a tool soup.
+- Provider-specific sync tools; one provider-neutral sync tool avoids a tool soup.
 - Agent access to auth, saved provider default, payment, checkout, cancellation, or confirmation bypass.
 
 Open agent-runtime defects and deferred topology work are tracked in

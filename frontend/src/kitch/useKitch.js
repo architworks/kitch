@@ -26,6 +26,7 @@ import {
   withProviderRoutes,
   ApiResponseError,
   requireSuccessfulResponse,
+  readChatStream,
   apiErrorMessage,
   getTimeBasedMealSlot,
   getTimeBasedGreeting,
@@ -168,6 +169,8 @@ export function useKitch() {
     setNotices(current => current.filter(notice => notice.id !== id));
   }, []);
   const [isChatTyping, setIsChatTyping] = useState(false);
+  // The agent's real steps for the turn in progress: { startedAt, steps }.
+  const [liveChatSteps, setLiveChatSteps] = useState(null);
   const [smartDockExpanded, setSmartDockExpanded] = useState(false);
   const [pendingPhoto, setPendingPhoto] = useState(null);
   const [orderingProviders, setOrderingProviders] = useState([]);
@@ -2155,6 +2158,18 @@ export function useKitch() {
     setChatHistory(prev => [...prev, { sender: "user", text: prompt, time }]);
     
     setIsChatTyping(true);
+    const turnStartedAt = Date.now();
+    let turnSteps = [];
+    setLiveChatSteps({ startedAt: turnStartedAt, steps: [] });
+    const applyStep = (event) => {
+      const at = turnStartedAt + (Number(event.at_ms) || 0);
+      if (event.state === "now") {
+        turnSteps = [...turnSteps, { id: event.id, label: event.label, state: "now", startedAt: at, instamart: Boolean(event.instamart) }];
+      } else {
+        turnSteps = turnSteps.map(step => step.id === event.id ? { ...step, state: event.state, endedAt: at } : step);
+      }
+      setLiveChatSteps({ startedAt: turnStartedAt, steps: turnSteps });
+    };
 
     try {
       const chatPayload = {
@@ -2168,7 +2183,7 @@ export function useKitch() {
         grocery_list: groceryList
       };
 
-      const res = await apiFetch(apiUrl("/api/chat"), {
+      const res = await apiFetch(apiUrl("/api/chat/stream"), {
         method: "POST",
         timeoutMs: AGENT_REQUEST_TIMEOUT_MS,
         headers: {
@@ -2179,7 +2194,7 @@ export function useKitch() {
 
       await requireSuccessfulResponse(res);
 
-      const response = await res.json();
+      const response = await readChatStream(res, applyStep);
       const responseTime = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 
       setChatHistory(prev => [
@@ -2189,9 +2204,13 @@ export function useKitch() {
           text: response.text,
           time: responseTime,
           action: response.action || null,
-          providerSources: response.provider_sources || []
+          providerSources: response.provider_sources || [],
+          steps: turnSteps.map(step => step.state === "now" ? { ...step, state: "done" } : step),
+          stepsElapsedMs: Date.now() - turnStartedAt,
         }
       ]);
+      // The reply is in; the working bubble goes away while the app refreshes.
+      setLiveChatSteps(null);
 
       // The reply shows each grocery app's own attribution, which comes from
       // the provider registry; load it if the Groceries tab hasn't yet.
@@ -2256,11 +2275,15 @@ export function useKitch() {
         {
           sender: "agent",
           text: `⚠️ ${message}`,
-          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+          time: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          // What ran before it failed stays visible, so it's clear what may have changed.
+          steps: turnSteps.map(step => step.state === "now" ? { ...step, state: "snag" } : step),
+          stepsElapsedMs: Date.now() - turnStartedAt,
         }
       ]);
     } finally {
       setIsChatTyping(false);
+      setLiveChatSteps(null);
     }
   };
 
@@ -2319,6 +2342,8 @@ export function useKitch() {
     });
 
     setIsChatTyping(true);
+    // Photo analysis has no step stream; the working bubble shows the dots.
+    setLiveChatSteps({ startedAt: Date.now(), steps: [] });
 
     try {
       const formData = new FormData();
@@ -2401,6 +2426,7 @@ export function useKitch() {
       ]);
     } finally {
       setIsChatTyping(false);
+      setLiveChatSteps(null);
     }
   };
 
@@ -2862,6 +2888,7 @@ export function useKitch() {
     chatInput,
     setChatInput,
     isChatTyping,
+    liveChatSteps,
     setIsChatTyping,
     smartDockExpanded,
     setSmartDockExpanded,
