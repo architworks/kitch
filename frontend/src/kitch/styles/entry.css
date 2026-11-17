@@ -56,16 +56,21 @@
 .signin-panel h1 span { display: block; white-space: nowrap; }
 .signin-panel h1 { font: 700 50px/1.04 var(--font-display-stack); letter-spacing: -0.035em; text-wrap: balance; }
 .signin-lede { color: var(--on-olive-2); font-size: 16.5px; max-width: 46ch; }
-.signin-points, .signin-card { max-width: 460px; }
+.signin-points { max-width: 460px; }
 .signin-points { list-style: none; display: grid; gap: 10px; }
 .signin-points li { display: flex; align-items: center; gap: 10px; font-size: 15px; }
 .signin-points .icon { color: #f1c27f; }
-.signin-card { margin-top: 6px; max-width: 440px; padding: 22px; border-radius: var(--r-lg); background: var(--card); color: var(--ink); box-shadow: var(--shadow-float); display: grid; gap: 10px; justify-items: start; }
-.signin-card h2 { font: 700 20px var(--font-display-stack); letter-spacing: -0.02em; }
-.signin-card p { color: var(--ink-2); font-size: 14.5px; }
+/* Sign-in card: one left edge. Checkboxes, radios and the ownership icon share
+   a 20px column and a 12px gap so all their text starts at the same point; the
+   inner width is 400px, Google's widest button, so the button fills it. */
+.signin-card { width: 100%; min-width: 0; max-width: 448px; box-sizing: border-box; padding: 24px; border-radius: var(--r-lg); background: var(--card); color: var(--ink); box-shadow: var(--shadow-float); display: grid; gap: 20px; }
+.signin-card-head { display: grid; gap: 6px; }
+.signin-card h2 { font: 700 21px/1.15 var(--font-display-stack); letter-spacing: -0.02em; }
+.signin-card-head p { color: var(--ink-2); font-size: 14.5px; line-height: 1.5; }
+.signin-gate { display: grid; gap: 8px; }
 .google-button { min-height: 44px; }
-.signin-owner { display: flex; gap: 8px; align-items: flex-start; margin-top: 4px; padding-top: 12px; border-top: 1px solid var(--line-soft); color: var(--mute); font-size: 13px; line-height: 1.45; }
-.signin-owner .icon { color: var(--green-2); margin-top: 1px; }
+.signin-owner { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 12px; align-items: start; padding-top: 16px; border-top: 1px solid var(--line-soft); color: var(--mute); font-size: 13px; line-height: 1.45; }
+.signin-owner .icon { color: var(--green-2); }
 
 /* Onboarding */
 .onboarding { min-height: 100dvh; display: grid; place-items: center; padding: 24px 16px; background: radial-gradient(1200px 600px at 80% -10%, #ece5d3 0%, var(--paper) 60%); }
@@ -159,19 +164,19 @@
   .signin-panel h1 { font-size: clamp(34px, 5.6vh, 50px); }
   .signin-lede { font-size: clamp(15px, 2vh, 16.5px); max-width: 52ch; }
   .signin-points { gap: clamp(6px, 1.2vh, 10px); }
-  .signin-card { max-width: 500px; margin-top: 0; padding: clamp(16px, 2.6vh, 22px); gap: clamp(7px, 1.2vh, 10px); }
+  .signin-card { padding: clamp(18px, 3vh, 24px) 24px; gap: clamp(12px, 1.8vh, 20px); }
 }
-@media (min-width: 1024px) and (max-height: 880px) {
+@media (min-width: 1024px) and (max-height: 920px) {
   .signin-points { display: none; }
 }
-@media (min-width: 1024px) and (max-height: 700px) {
+@media (min-width: 1024px) and (max-height: 719px) {
   .signin-owner { display: none; }
 }
 @media (max-width: 1023px) {
   .signin-art { height: min(46%, 38vh); }
   .signin-panel { padding-top: clamp(96px, 19vh, 220px); gap: clamp(10px, 1.8vh, 16px); }
   .signin-panel h1 { font-size: clamp(26px, 7.4vw, 34px); }
-  .signin-card { padding: clamp(16px, 2.4vh, 22px); gap: clamp(7px, 1.1vh, 10px); }
+  .signin-card { max-width: none; padding: clamp(16px, 2.4vh, 24px); gap: clamp(12px, 1.9vh, 20px); }
 }
 @media (max-width: 1023px) and (max-height: 900px) {
   .signin-lede { display: none; }

@@ -284,6 +284,23 @@ export function SignInScreen({ k }) {
   const clientId = process.env.NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID;
   const ready = k.legalConsent.ageConfirmed && k.legalConsent.accepted;
   const invite = k.joinInvite?.preview ? k.joinInvite : null;
+  // Google draws its button at a fixed width, so redraw it when the card's
+  // width changes (rotation, resizing) to keep it filling the card.
+  useEffect(() => {
+    const gate = googleButtonRef.current?.parentElement;
+    if (!gate || typeof ResizeObserver === "undefined") return undefined;
+    let lastWidth = Math.floor(gate.clientWidth);
+    let timer = 0;
+    const observer = new ResizeObserver(() => {
+      const width = Math.floor(gate.clientWidth);
+      if (width === lastWidth) return;
+      lastWidth = width;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(renderGoogleButton, 150);
+    });
+    observer.observe(gate);
+    return () => { observer.disconnect(); window.clearTimeout(timer); };
+  }, [googleButtonRef, renderGoogleButton]);
   return (
     <main className="signin">
       <Art className="signin-art" src="/art/signin.png" fallback={HERO_FALLBACK} alt="" />
@@ -297,41 +314,47 @@ export function SignInScreen({ k }) {
           ))}
         </ul>
         <div className="signin-card">
-          {invite ? (<>
-            <h2>Join {invite.preview.owner_name ? `${invite.preview.owner_name}’s` : "a"} household</h2>
-            <p>You’ve been invited to share this household’s meal plans, pantry and shopping lists. Your nutrition log stays your own.</p>
-            {invite.preview.members.length > 0 && (
-              <fieldset className="join-choice">
-                <legend>Which one is you?</legend>
-                {invite.preview.members.map(member => (
-                  <label key={member.id}>
-                    <input type="radio" name="join-profile" checked={invite.profileId === member.id} onChange={() => k.setJoinProfileId(member.id)} />
-                    <span>{member.name}</span>
-                  </label>
-                ))}
-                <label>
-                  <input type="radio" name="join-profile" checked={!invite.profileId} onChange={() => k.setJoinProfileId("")} />
-                  <span>I’m new to this household</span>
+          {invite ? (
+            <div className="signin-card-head">
+              <h2>Join {invite.preview.owner_name ? `${invite.preview.owner_name}’s` : "a"} household</h2>
+              <p>Share this household’s meal plans, pantry and shopping lists. Your nutrition log stays your own.</p>
+            </div>
+          ) : (
+            <div className="signin-card-head">
+              <h2>Open your household</h2>
+              <p>Sign in with Google. New here? You’ll set up your household next.</p>
+            </div>
+          )}
+          {invite && invite.preview.members.length > 0 && (
+            <fieldset className="join-choice">
+              <legend>Which one is you?</legend>
+              {invite.preview.members.map(member => (
+                <label key={member.id}>
+                  <input type="radio" name="join-profile" checked={invite.profileId === member.id} onChange={() => k.setJoinProfileId(member.id)} />
+                  <span>{member.name}</span>
                 </label>
-              </fieldset>
-            )}
-          </>) : (<>
-            <h2>Open your household</h2>
-            <p>Sign in with Google. New here? You’ll set up your household next.</p>
-          </>)}
-          {k.joinInvite?.error && <p className="form-error" role="alert">{k.joinInvite.error}</p>}
+              ))}
+              <label>
+                <input type="radio" name="join-profile" checked={!invite.profileId} onChange={() => k.setJoinProfileId("")} />
+                <span>I’m new to this household</span>
+              </label>
+            </fieldset>
+          )}
           <ConsentNotice k={k} compact />
           <Script src="https://accounts.google.com/gsi/client" strategy="afterInteractive" onLoad={renderGoogleButton} />
-          <div className={`google-gate ${ready ? "open" : ""}`}>
-            <div ref={googleButtonRef} className="google-button" aria-hidden={!ready} />
-            {!ready && <span className="google-gate-cover" aria-hidden="true" />}
+          <div className="signin-gate">
+            <div className={`google-gate ${ready ? "open" : ""}`}>
+              <div ref={googleButtonRef} className="google-button" aria-hidden={!ready} />
+              {!ready && <span className="google-gate-cover" aria-hidden="true" />}
+            </div>
+            <p className="google-gate-hint" aria-live="polite">{ready ? "You’ll choose your Google account next." : "Tick both boxes to continue."}</p>
+            {k.joinInvite?.error && <p className="form-error" role="alert">{k.joinInvite.error}</p>}
+            {!clientId && <p className="form-error">Google Sign-In is not configured for this deployment.</p>}
+            {authError && <p className="form-error" role="alert">{authError}</p>}
           </div>
-          {!ready && <p className="google-gate-hint">Tick both boxes to sign in.</p>}
-          {!clientId && <p className="form-error">Google Sign-In is not configured for this deployment.</p>}
-          {authError && <p className="form-error" role="alert">{authError}</p>}
-          <p className="signin-owner"><Icon name="household" size="sm" />{invite
+          <p className="signin-owner"><Icon name="household" />{invite
             ? "You’ll sign in with your own Google account. The household owner keeps control of grocery orders."
-            : "The person who creates a household owns it. Others can join with their own Google account from an invite link, or simply be members you switch to inside Kitch."}</p>
+            : "The person who creates a household owns it. Others join with their own Google account from an invite link, or are members you switch to inside Kitch."}</p>
         </div>
         <LegalLinks className="on-dark" />
       </section>

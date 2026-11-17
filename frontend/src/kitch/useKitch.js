@@ -882,8 +882,10 @@ export function useKitch() {
     const clientId = process.env.NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT_ID;
     if (!window.google?.accounts?.id || !googleButtonRef.current || !clientId) return;
     window.google.accounts.id.initialize({ client_id: clientId, callback: handleGoogleCredential });
+    // Fill the card's inner width; Google accepts 200–400px.
+    const available = Math.floor(googleButtonRef.current.parentElement?.clientWidth || 400);
     window.google.accounts.id.renderButton(googleButtonRef.current, {
-      theme: "outline", size: "large", shape: "pill", text: "continue_with", width: 300
+      theme: "outline", size: "large", shape: "pill", text: "continue_with", width: Math.max(200, Math.min(400, available))
     });
   }, [handleGoogleCredential]);
 

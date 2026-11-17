@@ -10,10 +10,9 @@
 .consent { display: grid; gap: 12px; width: 100%; }
 .consent-list { display: grid; gap: 8px; padding: 14px 16px 14px 32px; border-radius: var(--r-md); background: var(--paper); color: var(--ink-2); font-size: 14px; line-height: 1.5; }
 .consent-list strong { color: var(--ink); font-weight: 650; }
-.consent-check { display: grid; grid-template-columns: 22px 1fr; gap: 10px; align-items: start; font-size: 14px; line-height: 1.45; color: var(--ink); cursor: pointer; }
-.consent-check input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--green); cursor: pointer; }
+.consent-check { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 12px; align-items: start; font-size: 14px; line-height: 1.45; color: var(--ink); cursor: pointer; }
+.consent-check input { width: 20px; height: 20px; margin: 0; accent-color: var(--green); cursor: pointer; }
 .consent-check a { color: var(--green); font-weight: 650; text-decoration: underline; text-underline-offset: 2px; }
-.consent.compact .consent-check { font-size: 13.5px; }
 .consent-card { width: min(600px, 100%); }
 .consent-card h1 { font: 700 30px/1.1 var(--font-display-stack); letter-spacing: -0.03em; }
 .consent-card > p { color: var(--ink-2); }
@@ -21,10 +20,10 @@
 .consent-card .legal-links { justify-content: center; }
 
 /* Google button stays visible but unusable until both boxes are ticked */
-.google-gate { position: relative; transition: opacity 160ms var(--ease-out); }
+.google-gate { position: relative; min-width: 0; overflow: hidden; transition: opacity 160ms var(--ease-out); }
 .google-gate:not(.open) { opacity: 0.45; }
 .google-gate-cover { position: absolute; inset: 0; cursor: not-allowed; }
-.google-gate-hint { font-size: 13px; color: var(--mute); }
+.google-gate-hint { font-size: 13px; line-height: 1.4; color: var(--mute); }
 
 /* Household settings: your data */
 .settings-data { display: grid; gap: 10px; justify-items: start; }
@@ -66,10 +65,10 @@
 .invite-url .input { flex: 1; min-width: 0; font-size: 13.5px; }
 .invite-note { font-size: 13px; color: var(--mute); }
 .link-btn { padding: 0; border: 0; background: none; color: var(--tomato); font: inherit; font-weight: 650; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
-.join-choice { display: grid; gap: 6px; width: 100%; margin: 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-md); }
-.join-choice legend { padding: 0 4px; font-size: 13.5px; font-weight: 700; color: var(--ink); }
-.join-choice label { display: flex; align-items: center; gap: 10px; font-size: 14.5px; color: var(--ink); cursor: pointer; }
-.join-choice input { width: 18px; height: 18px; accent-color: var(--green); }
+.join-choice { display: grid; gap: 2px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.join-choice legend { padding: 0 0 6px; font-size: 13.5px; line-height: 1.4; font-weight: 700; color: var(--ink); }
+.join-choice label { display: grid; grid-template-columns: 20px minmax(0, 1fr); column-gap: 12px; align-items: center; min-height: 40px; font-size: 14.5px; line-height: 1.45; color: var(--ink); cursor: pointer; }
+.join-choice input { width: 20px; height: 20px; margin: 0; accent-color: var(--green); cursor: pointer; }
 
 /* First-time setup */
 .setup-card { width: min(560px, 100%); }
