@@ -199,6 +199,9 @@ export function useKitch() {
   const [isProviderAddressLoading, setIsProviderAddressLoading] = useState(false);
   const [providerAddressLoadError, setProviderAddressLoadError] = useState("");
   const [selectedProviderAddress, setSelectedProviderAddress] = useState("");
+  // Where the app's cart is: the address it was last built at, from the saved
+  // review. Picking another address doesn't move the cart until Send.
+  const [providerCartAddress, setProviderCartAddress] = useState("");
   const [selectedProviderPaymentMethod, setSelectedProviderPaymentMethod] = useState("");
   const [providerReviewAcknowledged, setProviderReviewAcknowledged] = useState(false);
   const [isUpdatingProviderReview, setIsUpdatingProviderReview] = useState(false);
@@ -261,6 +264,7 @@ export function useKitch() {
   const applyProviderDraft = useCallback((review, { resetAcknowledgement = false } = {}) => {
     if (!review) {
       setProviderCartReview(null);
+      setProviderCartAddress("");
       setSelectedProviderPaymentMethod("");
       setProviderReviewAcknowledged(false);
       setProviderPaymentHandoff(null);
@@ -268,6 +272,7 @@ export function useKitch() {
     }
     setProviderCartReview(review);
     setSelectedProviderAddress(review.selected_address_id || "");
+    setProviderCartAddress(review.selected_address_id || "");
     setSelectedProviderPaymentMethod(review.selected_payment_method_id || "");
     setProviderReviewAcknowledged(
       resetAcknowledgement ? false : Boolean(review.order_review_acknowledged)
@@ -1495,7 +1500,7 @@ export function useKitch() {
       triggerBannerAlert(`Please wait for the native cart to finish saving before moving items to ${selectedProvider.label}.`);
       return;
     }
-    if (checkoutItems.length === 0) {
+    if (checkoutItems.length === 0 && !providerCartMovePending) {
       triggerBannerAlert(`Select at least one native cart item for ${selectedProvider.label}.`);
       return;
     }
@@ -1516,7 +1521,9 @@ export function useKitch() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           cart_item_ids: checkoutItems.map(item => item.id).filter(Boolean),
-          selected_address_id: selectedProviderAddress
+          selected_address_id: selectedProviderAddress,
+          // Nothing ticked: only move the existing cart to the new address.
+          ...(checkoutItems.length === 0 ? { list_items: "none" } : {})
         })
       });
       await requireSuccessfulResponse(res);
@@ -1706,6 +1713,7 @@ export function useKitch() {
     setProviderSavedAddresses(null);
     setProviderAddressLoadError("");
     setSelectedProviderAddress("");
+    setProviderCartAddress("");
     setProviderLiveCart(null);
     invalidateProviderReview();
     apiFetch(apiUrl("/api/grocery/provider-selection"), {
@@ -2692,6 +2700,11 @@ export function useKitch() {
       : ["configured", "connected", "ready"].includes(providerConnectionState))
   );
   const addressStageComplete = providerConnectionReady && Boolean(selectedProviderAddress);
+  // The cart is at one address; a different pick means Send moves it there,
+  // keeping items added to the app directly.
+  const providerCartMovePending = Boolean(
+    providerCartAddress && selectedProviderAddress && providerCartAddress !== selectedProviderAddress
+  );
   const providerReviewConfirmed = ["success", "ready", "changed"].includes(providerReviewStatus)
     && providerMatchedItems.length > 0;
   const transferStageComplete = providerReviewConfirmed;
@@ -2944,6 +2957,8 @@ export function useKitch() {
     setProviderAddressLoadError,
     selectedProviderAddress,
     setSelectedProviderAddress,
+    providerCartAddress,
+    providerCartMovePending,
     selectedProviderPaymentMethod,
     setSelectedProviderPaymentMethod,
     providerReviewAcknowledged,

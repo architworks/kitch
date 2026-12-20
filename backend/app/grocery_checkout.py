@@ -7,6 +7,7 @@ from typing import Any, Awaitable, Callable, Dict, List
 from uuid import uuid4
 
 from app.checkout_drafts import (
+    has_cart_review,
     draft_row_to_review,
     refresh_checkout_eligibility,
     save_initial_draft,
@@ -169,7 +170,7 @@ class GroceryCheckoutService:
         if row:
             row = refresh_checkout_eligibility(row, descriptor.label)
         review = draft_row_to_review(row)
-        if review and not review.get("native_items"):
+        if not has_cart_review(row):
             review = None
         return {"status": "success", "provider": provider_id, "draft": review}
 
@@ -343,7 +344,13 @@ class GroceryCheckoutService:
                 if float(item.get("purchaseAmount") or 0) > 0
                 and (not selected_ids or str(item.get("id")) in selected_ids)
             ]
-            if not export_items:
+            previous_row = get_provider_checkout_draft(provider_id, descriptor.environment)
+            previous_review = draft_row_to_review(previous_row) if has_cart_review(previous_row) else None
+            if payload.get("list_items") == "none":
+                # Move or keep the app's cart without sending list items, for
+                # example when only the address changes for a chat-built cart.
+                export_items = []
+            if not export_items and not (provider_id == "swiggy_instamart" and previous_review):
                 raise ProviderOperationError(
                     provider=provider_id,
                     operation="sync_cart",
@@ -358,6 +365,7 @@ class GroceryCheckoutService:
                     selected_address_id=selected_address_id,
                     source=authority_source,
                     user_instruction=str(payload.get("user_instruction") or ""),
+                    previous_review=previous_review,
                     operation_id=operation_id,
                 )
                 result = adapter.confirmed_agent_result(
@@ -438,7 +446,7 @@ class GroceryCheckoutService:
         payload: Dict[str, Any],
     ) -> Dict[str, Any]:
         row = get_provider_checkout_draft(provider_id, environment)
-        if not row or not row.get("native_items"):
+        if not has_cart_review(row):
             raise ProviderOperationError(
                 provider=provider_id,
                 operation="update_checkout",
@@ -503,7 +511,7 @@ class GroceryCheckoutService:
         self._claim(provider_id, descriptor.environment, operation_id)
         try:
             row = get_provider_checkout_draft(provider_id, descriptor.environment)
-            if not row or not row.get("native_items"):
+            if not has_cart_review(row):
                 raise ProviderOperationError(
                     provider=provider_id,
                     operation="revalidate_cart",
@@ -748,6 +756,62 @@ class GroceryCheckoutService:
             "review": save_order_outcome(row, outcome),
         }
 
+    async def resolve_address_query(self, adapter: Any, provider_id: str, query: str) -> str:
+        """Match the person's words to one saved address of the connected account.
+
+        Swiggy names an address by its tag ("Parents Jpr"), its category
+        ("Home") and its address line. An exact tag or category wins; otherwise
+        the words must appear in exactly one address. Several matches are
+        returned by name so Kitch can ask which one was meant.
+        """
+        needle = " ".join(str(query or "").casefold().split())
+        if not needle:
+            return ""
+        addresses = [
+            value for value in (await adapter.list_addresses()).get("addresses") or []
+            if isinstance(value, dict) and value.get("id")
+        ]
+
+        def norm(value: Any) -> str:
+            return " ".join(str(value or "").casefold().split())
+
+        def name(value: Dict[str, Any]) -> str:
+            category = value.get("category")
+            return f"{value.get('label')} ({category})" if category else str(value.get("label"))
+
+        tiers = [
+            [a for a in addresses if needle in {norm(a.get("label")), norm(a.get("id"))}],
+            [a for a in addresses if needle == norm(a.get("category"))],
+            [a for a in addresses if needle in norm(a.get("label"))],
+            [a for a in addresses if needle in norm(a.get("address"))],
+        ]
+        for matches in tiers:
+            if len(matches) == 1:
+                return str(matches[0]["id"])
+            if len(matches) > 1:
+                raise ProviderOperationError(
+                    provider=provider_id,
+                    operation="resolve_address",
+                    code="provider_address_ambiguous",
+                    message=(
+                        "Several saved addresses match that: "
+                        + ", ".join(name(a) for a in matches[:6])
+                        + ". Which one should Kitch use?"
+                    ),
+                    status_code=422,
+                )
+        raise ProviderOperationError(
+            provider=provider_id,
+            operation="resolve_address",
+            code="provider_address_not_found",
+            message=(
+                "No saved address matches that. Saved addresses: "
+                + ", ".join(name(a) for a in addresses[:10])
+                + "."
+            ),
+            status_code=422,
+        )
+
     async def configure_instamart_review_from_chat(
         self,
         *,
@@ -760,7 +824,7 @@ class GroceryCheckoutService:
         adapter = self.registry.get(provider_id)
         environment = adapter.descriptor().environment
         row = get_provider_checkout_draft(provider_id, environment)
-        if not row or not row.get("native_items"):
+        if not has_cart_review(row):
             raise ProviderOperationError(
                 provider=provider_id,
                 operation="configure_review",
@@ -787,11 +851,7 @@ class GroceryCheckoutService:
                 )
             result = await self.sync(
                 provider_id,
-                {
-                    "cart_item_ids": review.get("selected_native_item_ids") or [],
-                    "selected_address_id": selected_address_id,
-                    "user_instruction": "Use the saved Swiggy address selected in chat.",
-                },
+                self._move_payload(review, selected_address_id),
                 authority_source="chat_sync",
             )
             review = result.get("review") or {}
@@ -817,9 +877,30 @@ class GroceryCheckoutService:
             "selected_address_id": review.get("selected_address_id"),
             "selected_payment_method_id": review.get("selected_payment_method_id"),
             "order_review_acknowledged": False,
-            "message": "The Instamart review choice was saved. Final review and ordering remain in Groceries.",
+            "message": (
+                "The delivery address changed and the Instamart cart was rebuilt for it, keeping items "
+                "added outside the Kitch list. "
+                "Final review and ordering remain in Groceries."
+                if selected_address_id
+                else "The Instamart review choice was saved. Final review and ordering remain in Groceries."
+            ),
             "review": review,
         }
+
+    @staticmethod
+    def _move_payload(review: Dict[str, Any], address_id: str) -> Dict[str, Any]:
+        """Rebuild the reviewed cart at another address: the same list items
+        (none when the cart was built only through chat) plus every line the
+        person added directly, which the sync keeps."""
+        native_ids = review.get("selected_native_item_ids") or []
+        payload: Dict[str, Any] = {
+            "cart_item_ids": native_ids,
+            "selected_address_id": address_id,
+            "user_instruction": "Move the cart to the newly chosen delivery address.",
+        }
+        if not native_ids:
+            payload["list_items"] = "none"
+        return payload
 
     async def configure_instamart_review_by_query(
         self,
@@ -832,7 +913,7 @@ class GroceryCheckoutService:
         provider_id = "swiggy_instamart"
         adapter = self.registry.get(provider_id)
         row = get_provider_checkout_draft(provider_id, adapter.descriptor().environment)
-        if not row or not row.get("native_items"):
+        if not has_cart_review(row):
             raise ProviderOperationError(
                 provider=provider_id,
                 operation="configure_review",
@@ -874,14 +955,9 @@ class GroceryCheckoutService:
                 )
             return matches[0]
 
-        selected_address_id = ""
-        if str(address_query or "").strip():
-            addresses = await adapter.list_addresses()
-            selected_address_id = resolve(
-                address_query,
-                list(addresses.get("addresses") or []),
-                ("id", "label", "address"),
-            )
+        selected_address_id = await self.resolve_address_query(
+            adapter, provider_id, address_query
+        )
 
         selected_payment_method_id = ""
         if str(payment_method_query or "").strip():
@@ -897,46 +973,104 @@ class GroceryCheckoutService:
             selected_payment_method_id=selected_payment_method_id,
         )
 
-    async def converse_with_instamart(self, user_request: str) -> Dict[str, Any]:
-        """Delegate provider-specific, non-checkout chat to the Instamart agent."""
+    async def converse_with_instamart(
+        self,
+        user_request: str,
+        address_query: str = "",
+    ) -> Dict[str, Any]:
+        """Delegate provider-specific, non-checkout chat to the Instamart agent.
+
+        The helper works at the address the cart is at. When the person names
+        another address, the cart moves there first (keeping lines they added
+        directly), so every change happens in one store and the review always
+        records where the cart is.
+        """
         _require_household_owner("use the grocery app")
         provider_id = "swiggy_instamart"
         adapter = self.registry.get(provider_id)
         environment = adapter.descriptor().environment
+        requested_address = await self.resolve_address_query(adapter, provider_id, address_query)
+        row = get_provider_checkout_draft(provider_id, environment)
+        review = draft_row_to_review(row) if has_cart_review(row) else None
+        cart_address = str((review or {}).get("selected_address_id") or "")
+        moved = False
+        if requested_address and review and requested_address != cart_address:
+            await self.sync(
+                provider_id,
+                self._move_payload(review, requested_address),
+                authority_source="chat_sync",
+            )
+            moved = True
+        address_for_helper = requested_address or cart_address
+
         operation_id = str(uuid4())
         self._claim(provider_id, environment, operation_id)
         try:
             self._refuse_if_in_flight(provider_id, environment, "converse")
-            existing = get_provider_checkout_draft(provider_id, environment)
             outcome = await self.instamart_agent.converse(
                 adapter=adapter,
                 user_request=user_request,
-                selected_address_id=str((existing or {}).get("selected_address_id") or ""),
+                selected_address_id=address_for_helper,
             )
         finally:
             release_provider_checkout_operation(operation_id, provider_id, environment)
         mutation_tools = {"update_cart", "clear_cart", "apply_coupon"}
         mutated = bool(mutation_tools.intersection(outcome.capture.tool_results))
         review = None
-        if mutated:
-            row = get_provider_checkout_draft(
-                provider_id,
-                adapter.descriptor().environment,
-            )
-            if row and row.get("native_items"):
-                try:
+        if mutated or moved:
+            row = get_provider_checkout_draft(provider_id, environment)
+            try:
+                if has_cart_review(row):
                     refreshed = await self.revalidate(provider_id)
-                    review = refreshed.get("draft")
-                except ProviderOperationError as exc:
-                    review = exc.draft
+                else:
+                    used = outcome.capture.tool_arguments.get("update_cart") or []
+                    address_used = str(
+                        (used[-1] if used else {}).get("selectedAddressId")
+                        or (used[-1] if used else {}).get("addressId")
+                        or address_for_helper
+                    )
+                    refreshed = await self._record_direct_cart(
+                        provider_id, adapter, address_used
+                    )
+                review = refreshed.get("draft")
+            except ProviderOperationError as exc:
+                review = exc.draft
         return {
             "status": "success",
             "provider": provider_id,
             "message": outcome.final_text or "Instamart completed the requested operation.",
-            "provider_cart_changed": mutated,
+            "provider_cart_changed": mutated or moved,
+            "selected_address_id": (review or {}).get("selected_address_id") or address_for_helper or None,
             "review": review,
-            "ui_action": "UPDATE_PROVIDER_CART" if mutated or review else None,
+            "ui_action": "UPDATE_PROVIDER_CART" if mutated or moved or review else None,
         }
+
+    async def _record_direct_cart(
+        self,
+        provider_id: str,
+        adapter: Any,
+        address_id: str,
+    ) -> Dict[str, Any]:
+        """Start a review for a cart built only through chat, so the app knows
+        which address the cart is at and can show and order it."""
+        descriptor = adapter.descriptor()
+        if not address_id:
+            return {"draft": None}
+        operation_id = str(uuid4())
+        self._claim(provider_id, descriptor.environment, operation_id)
+        try:
+            result = await adapter.revalidate_cart(
+                {"selected_address_id": address_id, "matched_items": []}
+            )
+            if not (result.get("checkout_context") or {}).get("extra_provider_items"):
+                return {"draft": None}
+            review = save_initial_draft(
+                [], [], result, address_id, provider_id,
+                descriptor.environment, descriptor.label,
+            )
+            return {"draft": review}
+        finally:
+            release_provider_checkout_operation(operation_id, provider_id, descriptor.environment)
 
     async def sync_from_chat(
         self,
@@ -946,6 +1080,7 @@ class GroceryCheckoutService:
         selected_address_id: str = "",
         user_instruction: str = "",
         native_cart_changes: List[Dict[str, Any]] | None = None,
+        address_query: str = "",
     ) -> Dict[str, Any]:
         """Synchronize an explicitly requested or UI-selected provider cart."""
         _require_household_owner("prepare a grocery-app cart")
@@ -963,7 +1098,9 @@ class GroceryCheckoutService:
             )
         adapter = self.registry.get(provider_id)
         environment = adapter.descriptor().environment
-        address_id = str(selected_address_id or "").strip()
+        address_id = str(selected_address_id or "").strip() or await self.resolve_address_query(
+            adapter, provider_id, address_query
+        )
         if not address_id:
             existing = get_provider_checkout_draft(provider_id, environment)
             address_id = str((existing or {}).get("selected_address_id") or "").strip()

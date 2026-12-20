@@ -453,6 +453,40 @@ class InstamartProviderTests(unittest.TestCase):
         with self.assertRaises(ProviderOperationError):
             self.adapter().confirmed_agent_result(native, "home-1", capture)
 
+    def test_repaired_update_counts_when_the_last_update_succeeds(self):
+        native = [{"id": 180, "name": "Eggs", "amount": 12, "unit": "piece"}]
+        capture = self.capture()
+        capture.tool_results["update_cart"].insert(0, {"success": False, "message": "Store mismatch"})
+        result = self.adapter().confirmed_agent_result(native, "home-1", capture)
+        self.assertEqual(result["status"], "success")
+        self.assertEqual(len(result["items"]), 1)
+
+    def test_rejection_keeps_swiggys_own_reason(self):
+        native = [{"id": 180, "name": "Eggs", "amount": 12, "unit": "piece"}]
+        capture = self.capture()
+        capture.tool_results["update_cart"][-1] = {
+            "success": False,
+            "message": "Cart belongs to a different address",
+        }
+        with self.assertRaises(ProviderOperationError) as raised:
+            self.adapter().confirmed_agent_result(native, "home-1", capture)
+        self.assertIn("Cart belongs to a different address", raised.exception.message)
+
+    def test_lines_added_outside_the_list_are_shown_with_the_order(self):
+        native = [{"id": 180, "name": "Eggs", "amount": 12, "unit": "piece"}]
+        capture = self.capture()
+        capture.tool_results["get_cart"][-1]["data"]["items"].append({
+            "spinId": "maggi-spin",
+            "skuId": "maggi-sku",
+            "itemName": "Maggi Noodles",
+            "quantity": 2,
+            "discountedFinalPrice": 14,
+        })
+        result = self.adapter().confirmed_agent_result(native, "home-1", capture)
+        self.assertEqual(result["status"], "success")
+        extras = result["checkout_context"]["extra_provider_items"]
+        self.assertEqual([line.get("name") for line in extras], ["Maggi Noodles"])
+
     def test_payment_options_use_friendly_labels_without_changing_provider_values(self):
         options = self.adapter()._payment_options({
             "availablePaymentMethods": [

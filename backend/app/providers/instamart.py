@@ -95,9 +95,12 @@ class InstamartProviderAdapter(GroceryProviderAdapter):
         structural ID/quantity reconciliation against captured ``get_cart``;
         it never re-ranks products or interprets pack descriptions.
         """
-        for update_result in capture.tool_results.get("update_cart") or []:
-            self._unwrap(update_result)
-        raw_cart = self._unwrap(capture.latest("get_cart"))
+        # The agent may repair a rejected update once. Only the last update
+        # decides the outcome; the captured get_cart below is the cart truth.
+        update_results = capture.tool_results.get("update_cart") or []
+        if update_results:
+            self._unwrap(update_results[-1])
+        raw_cart = self._unwrap_cart(capture.latest("get_cart"))
         confirmed_cart = self._normalize_cart(raw_cart)
         report = capture.structured_result or {}
         report_matches = report.get("matches") if isinstance(report, dict) else []
@@ -209,10 +212,17 @@ class InstamartProviderAdapter(GroceryProviderAdapter):
                     "reason": "The Instamart agent did not confirm a product for this native item.",
                 })
 
+        # Lines the person added outside the Kitch list stay in the order and
+        # are shown with it, the same way revalidation shows them.
+        confirmed_keys = {self._cart_line_key(item["cart_item"]) for item in confirmed}
+        extra_items = [
+            line for line in confirmed_cart.get("items") or []
+            if self._cart_line_key(line) not in confirmed_keys
+        ]
         payment_options = self._payment_options(raw_cart)
         return {
             **self._base_result("adk-mcp-agent-v1", selected_address_id),
-            "status": "success" if confirmed else "blocked",
+            "status": "success" if confirmed or extra_items else "blocked",
             "items": confirmed,
             "unavailable_items": unavailable,
             "replacements": [],
@@ -221,7 +231,10 @@ class InstamartProviderAdapter(GroceryProviderAdapter):
             "provider_cart": confirmed_cart,
             "cart_summary": self._cart_summary(raw_cart, confirmed),
             "payment_options": payment_options,
-            "checkout_context": {"payment_methods": payment_options},
+            "checkout_context": {
+                "payment_methods": payment_options,
+                "extra_provider_items": extra_items,
+            },
             "agent_matching": {
                 "mode": "gemini_mcp_agent",
                 "repair_attempted": bool(report.get("repair_attempted")),
@@ -255,7 +268,10 @@ class InstamartProviderAdapter(GroceryProviderAdapter):
                 )
                 options = self._payment_options(payload)
                 result["payment_options"] = options
-                result["checkout_context"] = {"payment_methods": options}
+                result["checkout_context"] = {
+                    **(result.get("checkout_context") or {}),
+                    "payment_methods": options,
+                }
                 return result
         except Exception as exc:
             self._mark_401(exc)
@@ -421,7 +437,7 @@ class InstamartProviderAdapter(GroceryProviderAdapter):
         unavailable.
         """
         selected_address_id = str(draft.get("selected_address_id") or "")
-        if not selected_address_id or not (draft.get("matched_items") or []):
+        if not selected_address_id:
             raise ProviderOperationError(
                 provider=self.provider_id,
                 operation="revalidate_cart",
@@ -437,7 +453,7 @@ class InstamartProviderAdapter(GroceryProviderAdapter):
                 session,
                 {"get_cart"},
             )
-            raw_cart = self._unwrap(
+            raw_cart = self._unwrap_cart(
                 await client.call_tool(session, "get_cart", {})
             )
             payment_options: List[Dict[str, Any]] = []
@@ -519,7 +535,7 @@ class InstamartProviderAdapter(GroceryProviderAdapter):
                 ),
                 selected_address_id,
             ),
-            "status": "success" if refreshed_items else "blocked",
+            "status": "success" if refreshed_items or extra_items else "blocked",
             "items": refreshed_items,
             "unavailable_items": unavailable_items,
             "replacements": [],
@@ -551,7 +567,7 @@ class InstamartProviderAdapter(GroceryProviderAdapter):
                 session,
                 {"get_cart"},
             )
-            payload = self._unwrap(await client.call_tool(session, "get_cart", {}))
+            payload = self._unwrap_cart(await client.call_tool(session, "get_cart", {}))
             return {
                 "status": "success",
                 "provider": self.provider_id,
@@ -817,17 +833,71 @@ class InstamartProviderAdapter(GroceryProviderAdapter):
             return str(value["message"])
         return ""
 
+    @staticmethod
+    def _is_out_of_stock_cart(payload: Any) -> bool:
+        """Swiggy answers get_cart with an error when nothing in the cart is in
+        stock at the cart's address. That is an empty orderable cart, not a
+        failure: the cart can still be rebuilt at this or another address."""
+        value = to_plain(payload)
+        if not isinstance(value, dict):
+            return False
+        texts: List[str] = []
+        for container in (value, value.get("structuredContent"), value.get("structured_content")):
+            if not isinstance(container, dict):
+                continue
+            error = container.get("error")
+            texts.append(str(error.get("message") if isinstance(error, dict) else error or ""))
+            texts.append(str(container.get("message") or ""))
+        for block in value.get("content") or []:
+            if isinstance(block, dict):
+                texts.append(str(block.get("text") or ""))
+        failed = (
+            value.get("isError") is True
+            or value.get("is_error") is True
+            or value.get("success") is False
+            or any(
+                isinstance(c, dict) and c.get("success") is False
+                for c in (value.get("structuredContent"), value.get("structured_content"))
+            )
+        )
+        return failed and any("out of stock" in text.casefold() for text in texts)
+
+    def _unwrap_cart(self, payload: Any) -> Dict[str, Any]:
+        if self._is_out_of_stock_cart(payload):
+            return {"items": [], "all_items_out_of_stock": True}
+        return self._unwrap(payload)
+
+    def _failure_detail(self, payload: Dict[str, Any]) -> str:
+        """Swiggy's own reason for a rejection, as plain short text."""
+        candidates: List[Any] = [payload.get("message"), payload.get("error")]
+        error = payload.get("error")
+        if isinstance(error, dict):
+            candidates[1:1] = [error.get("message"), error.get("code")]
+        for block in payload.get("content") or []:
+            if isinstance(block, dict) and isinstance(block.get("text"), str):
+                candidates.append(self._provider_message({"content": [block]}) or block["text"])
+        for value in candidates:
+            if isinstance(value, str) and value.strip():
+                return " ".join(value.split())[:240]
+        return ""
+
     def _raise_tool_failure(self, payload: Dict[str, Any], operation: str) -> None:
         if (
             payload.get("success") is False
             or payload.get("isError") is True
             or (payload.get("error") and payload.get("success") is not True)
         ):
+            detail = self._failure_detail(payload)
+            print(f"Instamart rejected {operation}: {detail or 'no reason given'}")
             raise ProviderOperationError(
                 provider=self.provider_id,
                 operation=operation,
                 code="provider_operation_rejected",
-                message="Instamart rejected the operation.",
+                message=(
+                    f"Instamart rejected the operation: {detail}"
+                    if detail
+                    else "Instamart rejected the operation."
+                ),
                 retryable=False,
             )
 
@@ -865,11 +935,14 @@ class InstamartProviderAdapter(GroceryProviderAdapter):
             full_text = str(full or "").strip()
             if not label_text and not full_text:
                 continue
+            category = str(self._first(value, "addressCategory", "address_category") or "").strip()
             normalized = {
                 "id": str(address_id),
                 "label": label_text or "Saved address",
                 "address": full_text or label_text,
             }
+            if category and category != label_text:
+                normalized["category"] = category
             if bool(self._first(value, "isDefault", "is_default", "default", "selected")):
                 normalized["is_default"] = True
             addresses.append(normalized)

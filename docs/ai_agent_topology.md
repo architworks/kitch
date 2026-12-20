@@ -138,7 +138,21 @@ substitutes for preference memory.
 
 `kitch` calls `sync_provider_cart_tool`. A provider named in chat applies only to that operation; otherwise the backend uses the provider last selected in the UI. Chat never changes that selection.
 
-The Kitch grocery list is the source of truth. A request to add, remove or change an item "on Instamart" is applied to the list and then synchronized in the same tool call (`native_cart_changes`), so the next sync cannot undo it. The Instamart conversation agent changes the provider cart directly only for items that exist there alone, or to empty the cart. Because Instamart's `update_cart` replaces the whole cart, that agent always reads the cart, sends the complete new cart, and confirms it with a second read.
+The Kitch grocery list is the source of truth for what it contains. A request to add, remove or change an item "on Instamart" is applied to the list and then synchronized in the same tool call (`native_cart_changes`). The Instamart conversation agent changes the provider cart directly for items that exist there alone, or to empty the cart. Sync rebuilds only the lines it built last time and keeps every other line, so items added directly through chat are never removed by a later sync or address change. Because Instamart's `update_cart` replaces the whole cart, both agents read the cart, send the complete new cart, and confirm it with a second read. When Swiggy rejects an update, Kitch shows and logs Swiggy's own reason.
+
+The Instamart cart is at one delivery address. Swiggy takes the address only
+when the cart is updated and never reports it back, so the saved review records
+the address the cart was last built at, and every path that changes the cart
+updates it: Send, a chat sync, an address change and the Instamart helper. A
+cart built only through chat gets a review too. The Groceries screen shows the
+review's address; picking another one is a pending move that Send carries out.
+In chat, a request that names an address ("add milk at Parents Jpr") passes the
+person's words to the tool; Kitch matches them against Swiggy's tag, category
+and address line, moves the cart there first if needed, and asks which address
+was meant when several match. The Instamart helper never switches address
+itself. When nothing in the cart is in stock at its address Swiggy fails the
+cart read; Kitch treats that as an empty cart that can be rebuilt, not as an
+error.
 
 `sync_provider_cart_tool` refuses a request only when it asks to place or pay for an order and asks for no cart preparation. Wording such as "send my list to Instamart so I can order tonight" is ordinary cart preparation.
 

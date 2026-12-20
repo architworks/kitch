@@ -377,6 +377,13 @@ function Checkout({ k }) {
   const p = k.selectedProvider;
   const label = p.label;
   const busy = k.isProviderSyncing;
+  // A saved address's short name ("Parents Jpr") for messages about the cart.
+  const addressName = (id) => {
+    const index = k.providerSavedAddressOptions.findIndex(option => optionValue(option, ["id", "address_id", "addressId"], "") === id);
+    return index >= 0
+      ? formatProviderAddressParts(k.providerSavedAddressOptions[index], "another address").title
+      : "another address";
+  };
 
   return (
     <section className="card card-pad checkout" aria-labelledby="checkout-title">
@@ -431,11 +438,11 @@ function Checkout({ k }) {
           )}
         </Step>
 
-        <Step n={3} done={k.addressStageComplete} locked={!p.id || k.checkoutItems.length === 0 || !k.providerConnectionReady} title="Delivery address">
+        {/* The address doesn't depend on the shopping list: items can reach the
+            app's cart through chat, and the address decides which store serves them. */}
+        <Step n={3} done={k.addressStageComplete} locked={!p.id || !k.providerConnectionReady} title="Delivery address">
           {!p.id ? (
             <Locked title="Pick an ordering app first">Addresses come from the app you choose.</Locked>
-          ) : k.checkoutItems.length === 0 ? (
-            <Locked title="Select at least one item to buy">The address unlocks once something is selected.</Locked>
           ) : !k.providerConnectionReady ? (
             <Locked title={k.providerStatusLabel}>
               {k.providerStatusDescription}
@@ -465,6 +472,11 @@ function Checkout({ k }) {
                   })}
                 </select>
               </label>
+              {k.providerCartMovePending && (
+                <p className="small-note" role="status">
+                  Your {label} cart is at {addressName(k.providerCartAddress)}. Send moves it to {addressName(k.selectedProviderAddress)}, keeping items you added there yourself.
+                </p>
+              )}
               {k.isProviderAddressLoading ? (
                 <p className="address-loading" role="status">
                   <span className="address-loading-dots" aria-hidden="true"><i /><i /><i /></span>
@@ -483,15 +495,15 @@ function Checkout({ k }) {
           )}
         </Step>
 
-        <Step n={4} done={k.transferStageComplete} locked={!k.selectedProviderAddress} title={`Send items to ${p.id ? label : "the app"}`} sub="This replaces the app’s cart with your selection. It does not place an order.">
+        <Step n={4} done={k.transferStageComplete} locked={!k.selectedProviderAddress} title={`Send items to ${p.id ? label : "the app"}`} sub="Puts your selection in the app’s cart at this address. Items you added there yourself stay. It does not place an order.">
           <button
             type="button"
             className="btn primary"
             onClick={k.syncNativeCartToProvider}
-            disabled={busy || k.groceryMutationCount > 0 || k.checkoutItems.length === 0 || !k.selectedProviderAddress}
+            disabled={busy || k.groceryMutationCount > 0 || (k.checkoutItems.length === 0 && !k.providerCartMovePending) || !k.selectedProviderAddress}
           >
             <Icon name="send" size="sm" />
-            {k.groceryMutationCount > 0 ? "Saving the list…" : busy ? `Sending to ${label}…` : !k.selectedProviderAddress ? "Choose an address first" : `Send ${k.checkoutItems.length} ${k.checkoutItems.length === 1 ? "item" : "items"} to ${label}`}
+            {k.groceryMutationCount > 0 ? "Saving the list…" : busy ? `Sending to ${label}…` : !k.selectedProviderAddress ? "Choose an address first" : k.checkoutItems.length === 0 ? (k.providerCartMovePending ? `Move cart to ${addressName(k.selectedProviderAddress)}` : "Tick list items to send") : `Send ${k.checkoutItems.length} ${k.checkoutItems.length === 1 ? "item" : "items"} to ${label}`}
           </button>
         </Step>
 

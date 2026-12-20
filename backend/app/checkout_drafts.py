@@ -95,6 +95,24 @@ def checkout_snapshot_hash(review: Dict[str, Any]) -> str:
     return hashlib.sha256(encoded).hexdigest()
 
 
+def has_cart_review(row: Dict[str, Any] | None) -> bool:
+    """True when the row is a review of a grocery-app cart.
+
+    A row can exist only to hold the operation lease. A review holds the
+    address the cart was built for, and lines from the shopping list, lines
+    added to the app directly (for example through chat), or both.
+    """
+    if not row or not row.get("selected_address_id"):
+        return False
+    context = row.get("checkout_context") or {}
+    return bool(
+        row.get("native_items")
+        or row.get("matched_items")
+        or context.get("extra_provider_items")
+        or ((row.get("provider_cart") or {}).get("items"))
+    )
+
+
 def draft_row_to_review(row: Dict[str, Any] | None) -> Dict[str, Any] | None:
     if not row:
         return None
@@ -142,9 +160,10 @@ def _order_blockers(
 ) -> List[str]:
     matched_items = result.get("items") or []
     checkout_context = result.get("checkout_context") or {}
+    direct_items = checkout_context.get("extra_provider_items") or []
     blockers: List[str] = []
-    if not matched_items:
-        blockers.append(f"{provider_label} did not confirm any selected cart item as orderable.")
+    if not matched_items and not direct_items:
+        blockers.append(f"{provider_label} has nothing orderable in the cart at this address.")
     if checkout_context.get("address_error"):
         blockers.append(f"{provider_label} address options could not be read.")
     if checkout_context.get("payment_error"):

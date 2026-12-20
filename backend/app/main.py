@@ -30,6 +30,7 @@ from app.planning_calendar import calendar_context, dates_between, household_zon
 from app.chat_steps import (
     ChatStepTracker, begin_step_stream, current_step_tracker, end_step_stream, observe_step_event,
 )
+from app.checkout_drafts import has_cart_review
 from app.providers.base import ProviderOperationError
 from app.providers.instamart import (
     InstamartProviderAdapter,
@@ -1353,7 +1354,7 @@ async def _run_chat_turn(payload: ChatRequest) -> ChatResponse:
         }
         changed_provider = next((
             provider_id for provider_id in provider_environments
-            if (provider_drafts_after[provider_id] or {}).get("native_items") and (
+            if has_cart_review(provider_drafts_after[provider_id]) and (
                 (provider_drafts_after[provider_id] or {}).get("snapshot_hash"),
                 (provider_drafts_after[provider_id] or {}).get("updated_at"),
             ) != (

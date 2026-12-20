@@ -213,7 +213,7 @@ Current routes:
 | `GET /api/grocery/providers/{provider}/oauth/callback` | Validates and consumes a one-time OAuth callback. |
 | `DELETE /api/grocery/providers/{provider}/connection` | Disconnects the household provider account and invalidates its draft. |
 | `GET /api/grocery/providers/{provider}/addresses` | Reads saved addresses through the selected provider adapter. |
-| `POST /api/grocery/providers/{provider}/checkout/sync` | Resolves the address context, replaces the provider cart, reconciles the read-back cart, and saves a durable draft. |
+| `POST /api/grocery/providers/{provider}/checkout/sync` | Resolves the address context, rebuilds the provider-cart lines that come from the native list while keeping lines added directly, reconciles the read-back cart, and saves a durable draft. |
 | `GET/PATCH /api/grocery/providers/{provider}/checkout` | Restores or updates the selected provider/environment draft. |
 | `POST /api/grocery/providers/{provider}/checkout/revalidate` | Repairs and reconciles stale provider cart state. |
 | `POST /api/grocery/providers/{provider}/checkout/place-order` | Revalidates and places only the exact approved snapshot. |
@@ -419,8 +419,16 @@ Architectural invariants:
   confirmed product exists.
 - A review is locked to the address/store context used during product resolution.
 - Changing the native cart, selection, provider, or address invalidates the
-  current review and requires a new cart sync.
-- Synchronization replaces the complete selected-provider cart.
+  current review and requires a new cart sync. The review's address is the
+  address the provider cart is at; picking another one makes Send move the
+  cart there, even with no list items ticked.
+- A review can hold only lines added to the provider directly (for example
+  through chat). Such a cart is orderable on its own.
+- Synchronization rebuilds the lines that came from the native list at the last
+  sync and keeps every other provider-cart line, so items added straight to the
+  provider (for example through chat) survive. A changed address moves those
+  lines to the new store where it stocks them; any it cannot carry over are
+  reported.
 - The backend exposes normalized `cart_summary` values in minor currency units.
   A provider-returned final total is authoritative. If the provider omits a
   final total, Kitch may sum exact provider selling prices multiplied by exact

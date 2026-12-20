@@ -230,6 +230,9 @@ class ChatStepTracker:
         self.last_handoff_ms: int | None = None
         self.tool_calls = 0
         self.tool_ms = 0
+        # Tool names in call order (names only: never arguments or results),
+        # so a turn's log shows which route it took.
+        self.tool_names: list[str] = []
 
     def _ms(self) -> int:
         return int((time.monotonic() - self.started) * 1000)
@@ -264,6 +267,7 @@ class ChatStepTracker:
             self._busy_since = record["started"]
         self._open[call_id] = record
         self.tool_calls += 1
+        self.tool_names.append(name)
         if label is None:
             return
         self.shown_steps += 1
@@ -295,6 +299,7 @@ class ChatStepTracker:
             "tool_calls": self.tool_calls,
             "shown_steps": self.shown_steps,
             "last_handoff_ms": self.last_handoff_ms,
+            "tools": list(self.tool_names),
         }
 
 

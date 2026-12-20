@@ -565,7 +565,10 @@ class CheckoutIntegritySecurityTests(unittest.IsolatedAsyncioTestCase):
         """#12: conversational cart edits take the same lease as ordering."""
         agent = SimpleNamespace(converse=AsyncMock())
         service = self.service(self._adapter(), instamart_agent=agent)
-        with patch("app.grocery_checkout.claim_provider_checkout_operation", return_value=False):
+        with (
+            patch("app.grocery_checkout.claim_provider_checkout_operation", return_value=False),
+            patch("app.grocery_checkout.get_provider_checkout_draft", return_value=None),
+        ):
             with self.assertRaises(ProviderOperationError) as caught:
                 await service.converse_with_instamart("add two packs of milk")
         self.assertEqual(caught.exception.code, "provider_checkout_busy")

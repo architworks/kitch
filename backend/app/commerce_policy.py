@@ -30,6 +30,13 @@ class CommerceRunCapture:
     native_items: list[Dict[str, Any]] = field(default_factory=list)
     selected_address_id: str = ""
     user_instruction: str = ""
+    # Instamart lines Kitch put there from the list at the last sync, and the
+    # address that cart was built for. Every other line in the live cart was
+    # added outside the list (for example through chat) and is kept.
+    kitch_line_ids: list[Dict[str, str]] = field(default_factory=list)
+    previous_address_id: str = ""
+    # Direct lines from the last review, for when the live cart cannot be read.
+    last_known_direct_lines: list[Dict[str, Any]] = field(default_factory=list)
     tool_results: Dict[str, list[Any]] = field(default_factory=dict)
     tool_arguments: Dict[str, list[Dict[str, Any]]] = field(default_factory=dict)
     structured_result: Dict[str, Any] | None = None

@@ -502,7 +502,7 @@ async def get_provider_cart_tool(provider: str = "") -> Dict[str, Any]:
     return _provider_operation_error_result(error)
 
 
-async def instamart_conversation_tool(user_request: str) -> Dict[str, Any]:
+async def instamart_conversation_tool(user_request: str, address: str = "") -> Dict[str, Any]:
   """Hand one Instamart task to the Instamart specialist and return its answer.
 
   Use for: product search, prices and availability; coupons; order history,
@@ -514,6 +514,9 @@ async def instamart_conversation_tool(user_request: str) -> Dict[str, Any]:
       user_request: The person's request in their own words. The specialist
           cannot see the conversation, so add any detail from earlier turns it
           needs (item, brand, quantity, which order).
+      address: A saved delivery address in the person's words when they name
+          one ("at Parents Jpr"). The cart moves there first, then the request
+          runs at that address. Leave empty to use the address the cart is at.
   """
   from app.main import grocery_checkout_service
 
@@ -521,7 +524,10 @@ async def instamart_conversation_tool(user_request: str) -> Dict[str, Any]:
   if not request:
     return {"status": "error", "message": "An Instamart request is required."}
   try:
-    return await grocery_checkout_service.converse_with_instamart(request)
+    return await grocery_checkout_service.converse_with_instamart(
+      request,
+      address_query=str(address or "").strip(),
+    )
   except ProviderOperationError as error:
     return _provider_operation_error_result(error)
 
@@ -530,8 +536,10 @@ async def configure_instamart_review_tool(
   address: str = "",
   payment_method: str = "",
 ) -> Dict[str, Any]:
-  """Choose the saved delivery address and/or payment method for the Instamart
-  review. This only prepares the review; it never pays or orders.
+  """Change the saved delivery address and/or the payment method for the
+  Instamart order. A new address rebuilds the Instamart cart for that address,
+  because Instamart's stock depends on the store serving it; items added
+  outside the Kitch list are kept. This never pays or orders.
 
   Args:
       address: The person's wording for a saved address, such as "home".
@@ -573,7 +581,7 @@ async def sync_provider_cart_tool(
   user_request: str,
   provider: str = "",
   cart_item_ids: List[str] | None = None,
-  selected_address_id: str = "",
+  address: str = "",
   native_cart_changes: List[Dict[str, Any]] | None = None,
 ) -> Dict[str, Any]:
   """
@@ -587,8 +595,10 @@ async def sync_provider_cart_tool(
       provider: Leave empty to use the grocery app selected in the app.
       cart_item_ids: Leave empty to sync every eligible list item, or pass the
           ids of the Kitch list rows to sync.
-      selected_address_id: Leave empty to keep the delivery address already
-          chosen for Instamart.
+      address: A saved delivery address in the person's words, such as
+          "Parents Jpr" or "work", when they name one. The Instamart cart is
+          rebuilt at that address, keeping items added there directly. Leave
+          empty to keep the address the cart is at.
       native_cart_changes: Optional edits to apply to the Kitch list first, in
           the same shape as modify_native_grocery_cart_tool changes. Use this
           when the person asks to add, remove or change an item "on Instamart",
@@ -621,9 +631,9 @@ async def sync_provider_cart_tool(
     result = await grocery_checkout_service.sync_from_chat(
       provider_id=str(provider or "").strip(),
       cart_item_ids=[str(value) for value in (cart_item_ids or [])],
-      selected_address_id=str(selected_address_id or ""),
       user_instruction=request,
       native_cart_changes=native_cart_changes or [],
+      address_query=str(address or "").strip(),
     )
   except ProviderOperationError as error:
     return {

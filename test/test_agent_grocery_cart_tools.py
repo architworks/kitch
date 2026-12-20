@@ -189,9 +189,9 @@ class ProviderChatSyncToolTests(unittest.IsolatedAsyncioTestCase):
         service.sync_from_chat.assert_awaited_once_with(
             provider_id="swiggy_instamart",
             cart_item_ids=[],
-            selected_address_id="",
             user_instruction="Add one Dairy Milk chocolate and sync to Instamart",
             native_cart_changes=changes,
+            address_query="",
         )
         self.assertEqual(result["status"], "success")
         self.assertTrue(result["native_cart_changed"])
@@ -219,9 +219,9 @@ class ProviderChatSyncToolTests(unittest.IsolatedAsyncioTestCase):
         service.sync_from_chat.assert_awaited_once_with(
             provider_id="swiggy_instamart",
             cart_item_ids=[],
-            selected_address_id="",
             user_instruction="Remove milk and sync to Instamart",
             native_cart_changes=changes,
+            address_query="",
         )
         self.assertEqual(result["status"], "partial")
         self.assertEqual(result["ui_action"], "UPDATE_GROCERY_CART")
